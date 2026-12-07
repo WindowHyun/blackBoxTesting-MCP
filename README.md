@@ -326,7 +326,8 @@ In chat, the `status` tool reports version/mode/liveness for debugging.
 See [`examples/`](./examples/) for real output (open `sample_report.html` in a browser).
 A single self-contained HTML (screenshots inlined as base64, zero external deps) —
 per-step results · failure screenshots · AI fix suggestions · **regression (vs the
-previous run)** · **a11y findings** · environment metadata · masking badges.
+previous run)** · **slow steps** · **flaky-step history** (across recent runs) · **a11y findings** ·
+failure-trace link · environment metadata · masking badges.
 
 ---
 

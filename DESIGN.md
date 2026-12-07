@@ -606,6 +606,13 @@ maxlength·select 옵션·accept)과 구조(링크·표·모달·iframe)에서 �
     "recent": [{ "ts": "…", "passed": 5, "failed": 1, "total": 6 }],
     "consecutive_failures": 1            // 끝에서부터 failed>0 연속 횟수
   },
+  "slow_steps": [{ "step": 7, "action": "wait", "duration_ms": 4000,   // 실행을 지배한 스텝(worst-first, ≤5)
+                   "share": 0.62, "target": "…", "hint": "고정 대기(ms) — …" }],
+  "flaky": {                             // 같은 이름의 최근 실행에서 통과/실패가 섞인 스텝
+    "window": 10,
+    "steps": [{ "step": 3, "action": "assert", "history": "ppfpf", "runs": 5,
+                "fails": 2, "retried": 0, "flips": 3 }]   // p 통과 · f 실패 · r 재시도 후 통과
+  },
   "trace": "…/reports/traces/<run_id>_<name>.zip"  // trace_on_failure로 실행이
                                          // 실패했을 때만 존재(§7.1) — 통과 런은 폐기
 }
@@ -615,7 +622,14 @@ maxlength·select 옵션·accept)과 구조(링크·표·모달·iframe)에서 �
 > `[tag]`로 노출), `priority`(비즈니스 우선순위 — 실패 상세에 표기). 미실행 스텝은
 > JUnit에서 `<skipped/>`로 표현되어 CI 대시보드가 "실패"가 아닌 "미실행"으로 집계한다.
 > history 파일(`reports/history/{name}.json`)은 baseline 스텝에 더해 `runs`(최근
-> 10회 요약)를 보관 — trend의 단일 출처.
+> 10회 요약)를 보관 — trend의 단일 출처. `step_history`(`"{step}:{action}"` → 결과
+> 문자열 `p/f/r`, 최근 10회, 최신이 끝)는 flaky의 단일 출처이며 회귀 baseline과 같은
+> 겹침 가드를 따른다(무관한 흐름이면 이력 리셋). 미실행(skipped) 스텝은 이력을 남기지 않는다.
+> **느린 스텝 판정(`slow_steps`):** 절대 하한(≥1000ms)**과** 상대 기준(≥ 실행 중앙값의 3배)을
+> 둘 다 넘어야 한다 — 하한만 쓰면 느린 서버에서 전 스텝이 표시되고, 상대 기준만 쓰면
+> 5ms 사이의 30ms가 표시된다. `hint`는 규칙 기반(고정 `wait ms`·긴 networkidle·재시도 포함).
+> **HTML trace 링크:** `trace`가 report_dir 하위 zip일 때만 상대경로 `<a download>`와
+> `playwright show-trace` 명령을 표시하고, 그 밖의 경로는 링크 없이 텍스트로만 보인다.
 > **회귀 baseline 가드(2026-07):** 직전 실행과 `(step, action)` 키가 하나도 겹치지
 > 않으면(이름만 공유한 무관한 흐름 — ad-hoc 리포트는 기본 이름이 "session") 비교를
 > 건너뛰고 이번 실행을 새 baseline으로 기록한다. 가짜 "absent" diff 방지.

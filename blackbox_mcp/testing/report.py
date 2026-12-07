@@ -90,6 +90,70 @@ def ensure_dirs() -> Path:
     raise RuntimeError(f"No writable report directory ({last_err})")
 
 
+# ── run insights: slow steps · flaky steps ───────────────────────────────
+_SLOW_MIN_MS = 1000        # never flag a step faster than this…
+_SLOW_MEDIAN_X = 3         # …nor one that is not clearly slower than its siblings
+_SLOW_TOP = 5
+_HISTORY_WINDOW = 10       # per-step outcomes kept across runs
+_FLAKY_TOP = 10
+
+
+def compute_slow_steps(result: dict) -> list[dict]:
+    """The steps that dominated the run, worst first (empty when none stands out).
+
+    A step is "slow" when it took at least ``_SLOW_MIN_MS`` AND ``_SLOW_MEDIAN_X``×
+    the run's median step — an absolute floor alone flags every step of a run
+    against a slow server, a relative one alone flags a 30 ms step among 5 ms ones.
+    Skipped steps carry no timing and are ignored. ``hint`` is rule-based.
+    """
+    timed = [s for s in result.get("steps", [])
+             if not s.get("skipped") and isinstance(s.get("duration_ms"), (int, float))]
+    if len(timed) < 2:
+        return []
+    durations = sorted(s["duration_ms"] for s in timed)
+    mid = len(durations) // 2
+    median = durations[mid] if len(durations) % 2 else (durations[mid - 1] + durations[mid]) / 2
+    threshold = max(_SLOW_MIN_MS, _SLOW_MEDIAN_X * median)
+    total = sum(durations) or 1
+    out: list[dict] = []
+    for s in sorted(timed, key=lambda x: x["duration_ms"], reverse=True):
+        if s["duration_ms"] < threshold or len(out) >= _SLOW_TOP:
+            break
+        raw = s.get("raw") or {}
+        hint = None
+        if s.get("action") == "wait" and raw.get("ms"):
+            hint = "고정 대기(ms) — wait(selector=…)나 assert의 timeout_ms가 더 빠르고 안정적"
+        elif s.get("action") == "navigate" and raw.get("wait_until") in (None, "networkidle") \
+                and s["duration_ms"] >= 5000:
+            hint = "networkidle 대기가 길다 — 폴링/광고가 많은 페이지는 wait_until=domcontentloaded가 빠름"
+        elif s.get("retries"):
+            hint = f"재시도 {s['retries']}회 포함 — 불안정하면 원인(타이밍/셀렉터) 확인"
+        out.append({"step": s["step"], "action": s.get("action"),
+                    "duration_ms": int(s["duration_ms"]),
+                    "share": round(s["duration_ms"] / total, 3),
+                    "target": _short(s.get("selector_input") or raw.get("url") or "", 60) or None,
+                    "hint": hint})
+    return out
+
+
+def _flaky_from_history(history: dict[str, str]) -> list[dict]:
+    """Steps whose recent outcomes both passed and failed (or passed only after a
+    retry). ``history`` maps "step:action" → outcome string, newest last:
+    ``p`` passed · ``f`` failed · ``r`` passed after retry."""
+    out: list[dict] = []
+    for key, h in history.items():
+        mixed = "p" in h.replace("r", "p") and "f" in h
+        if not (mixed or "r" in h):
+            continue
+        step, _, action = key.partition(":")
+        flips = sum(1 for a, b in zip(h, h[1:]) if (a == "f") != (b == "f"))
+        out.append({"step": int(step) if step.isdigit() else step, "action": action,
+                    "history": h, "runs": len(h), "fails": h.count("f"),
+                    "retried": h.count("r"), "flips": flips})
+    out.sort(key=lambda x: (x["flips"], x["fails"], x["retried"]), reverse=True)
+    return out[:_FLAKY_TOP]
+
+
 def compute_regression(result: dict) -> dict:
     """SM-07: compare this run with the previous run of the same scenario.
 
@@ -98,6 +162,7 @@ def compute_regression(result: dict) -> dict:
     then records the current run as the new baseline.
     """
     name = result.get("name", "scenario")
+    result["slow_steps"] = compute_slow_steps(result)
     # Use the SAME writable dir save() resolves (home fallback), not the raw
     # CONFIG.report_dir which may be unwritable — else regression crashes the
     # whole report save. Never let regression bookkeeping break reporting.
@@ -107,6 +172,7 @@ def compute_regression(result: dict) -> dict:
     except Exception:
         result["regression"] = {"previous_run": None, "changed": []}
         result["trend"] = {"recent": [], "consecutive_failures": 0}
+        result["flaky"] = {"window": 0, "steps": []}
         return result
     path = hist_dir / f"{_SAFE.sub('_', name)}.json"
 
@@ -115,6 +181,7 @@ def compute_regression(result: dict) -> dict:
     changed = []
     prev_ts = None
     prev_runs: list[dict] = []
+    prev_hist: dict[str, str] = {}
     if path.exists():
         try:
             prev = json.loads(path.read_text(encoding="utf-8"))
@@ -130,6 +197,7 @@ def compute_regression(result: dict) -> dict:
             # let this run become the new baseline.
             overlap = any((s["step"], s.get("action")) in prev_by_key for s in cur)
             if overlap:
+                prev_hist = {k: str(v) for k, v in (prev.get("step_history") or {}).items()}
                 for s in cur:
                     was = prev_by_key.get((s["step"], s.get("action")))
                     if was is None:
@@ -145,6 +213,24 @@ def compute_regression(result: dict) -> dict:
             pass
 
     result["regression"] = {"previous_run": prev_ts, "changed": changed}
+
+    # Per-step outcome history → flaky detection. Keyed "step:action" like the
+    # diff above (same unrelated-baseline guard: prev_hist stays empty then), only
+    # for steps present in THIS run (a removed step's past is not a flake), and
+    # skipped steps record nothing — they never ran.
+    new_hist: dict[str, str] = {}
+    for st in result.get("steps", []):
+        if st.get("skipped"):
+            key = f"{st['step']}:{st.get('action')}"
+            if key in prev_hist:
+                new_hist[key] = prev_hist[key]
+            continue
+        outcome = ("r" if st["passed"] and st.get("retries") else
+                   "p" if st["passed"] else "f")
+        key = f"{st['step']}:{st.get('action')}"
+        new_hist[key] = (prev_hist.get(key, "") + outcome)[-_HISTORY_WINDOW:]
+    result["flaky"] = {"window": max((len(h) for h in new_hist.values()), default=0),
+                       "steps": _flaky_from_history(new_hist)}
 
     # Trend (PM view): recent same-name runs + current, newest last, capped.
     # Kept even when the step-overlap guard skipped the diff — the pass/fail
@@ -165,7 +251,7 @@ def compute_regression(result: dict) -> dict:
     try:
         path.write_text(json.dumps(
             {"ts": result.get("meta", {}).get("started_at"), "steps": cur,
-             "runs": runs},
+             "runs": runs, "step_history": new_hist},
             ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception:
         pass
@@ -374,6 +460,8 @@ def _render_markdown(result: dict) -> str:
             lines.append(f"- step {st['step']} ({st.get('action')}): "
                          f"`{dl.get('type')}` “{dl.get('message')}”")
 
+    lines += _insights_md(result)
+
     a11y = result.get("a11y_findings") or []
     if a11y:
         engine = result.get("a11y_engine")
@@ -526,6 +614,7 @@ border-color:var(--accent-bd);font-weight:600}
 .tab .cnt{font-size:10px;color:var(--ink4)}
 .tab[aria-selected="true"] .cnt{color:var(--accent-ink)}
 
+.tracelink{color:var(--accent,#2563eb);text-decoration:underline}
 /* generic panel (regression / a11y) */
 .panel{margin-top:20px;border:1px solid var(--rule);background:var(--surface)}
 .phead{display:flex;align-items:baseline;justify-content:space-between;gap:10px;
@@ -744,8 +833,7 @@ def _render_html(result: dict, report_dir: Path) -> str:
     run_html = f'<span><b>run</b> {html.escape(str(result["run_id"]))}</span>' if result.get("run_id") else ""
 
     steps_html = "".join(_step_html(st, report_dir) for st in result.get("steps", []))
-    trace_html = (f'trace: {html.escape(str(result["trace"]))} '
-                 f'(playwright show-trace로 열기)<br>' if result.get("trace") else "")
+    trace_html = _trace_html(result, report_dir)
 
     steps_panel = f"""<section class="panel">
   <div class="phead"><h2>Steps</h2><span class="pnote">{total} total</span></div>
@@ -757,6 +845,12 @@ def _render_html(result: dict, report_dir: Path) -> str:
     if reg_panel:
         n = len((result.get("regression") or {}).get("changed") or [])
         chapters.append(("ch-regression", "회귀", n, reg_panel))
+    insights_panel = _insights_html(result)
+    if insights_panel:
+        chapters.append(("ch-insights", "성능·안정성",
+                         len(result.get("slow_steps") or [])
+                         + len((result.get("flaky") or {}).get("steps") or []),
+                         insights_panel))
     a11y_panel = _a11y_html(result)
     if a11y_panel:
         chapters.append(("ch-a11y", "접근성", len(result.get("a11y_findings") or []), a11y_panel))
@@ -990,6 +1084,31 @@ def _regression_html(result: dict) -> str:
            f'<div class="pbody">{"".join(rows)}</div></section>')
 
 
+def _insights_md(result: dict) -> list[str]:
+    """Slow steps, flaky steps and the failure trace, as Markdown lines."""
+    lines: list[str] = []
+    slow = result.get("slow_steps") or []
+    if slow:
+        lines += ["", f"## 느린 스텝 ({len(slow)})"]
+        for x in slow:
+            tgt = f" `{x['target']}`" if x.get("target") else ""
+            hint = f" — {x['hint']}" if x.get("hint") else ""
+            lines.append(f"- step {x['step']} ({x['action']}){tgt}: **{x['duration_ms']} ms** "
+                         f"(전체의 {round(x['share'] * 100)}%){hint}")
+    flaky = (result.get("flaky") or {}).get("steps") or []
+    if flaky:
+        lines += ["", f"## 불안정(flaky) 스텝 ({len(flaky)})",
+                  "_최근 실행의 스텝별 결과(p=통과 · f=실패 · r=재시도 후 통과, 오른쪽이 최신)._"]
+        for x in flaky:
+            lines.append(f"- step {x['step']} ({x['action']}): `{x['history']}` — "
+                         f"{x['runs']}회 중 실패 {x['fails']}회"
+                         + (f", 재시도 통과 {x['retried']}회" if x["retried"] else ""))
+    if result.get("trace"):
+        lines += ["", f"**Trace**: `{result['trace']}` — `playwright show-trace "
+                      f"\"{result['trace']}\"` 로 열기"]
+    return lines
+
+
 def _a11y_line(f: dict) -> str:
     """One finding as a Markdown bullet (axe findings carry impact/target/nodes;
     heuristic ones only type/tag/name — both render)."""
@@ -999,6 +1118,54 @@ def _a11y_line(f: dict) -> str:
     page = f" ({f['page_url']})" if f.get("page_url") and f.get("source") == "axe" else ""
     return (f"- {impact}`{f.get('type')}` <{f.get('tag')}> "
             f"{f.get('name') or f.get('info') or ''}{where}{more}{page}")
+
+
+def _trace_html(result: dict, report_dir: Path) -> str:
+    """The failure trace as a link (relative, so the report folder stays portable)
+    plus the command that opens it. Only a zip under the report dir is linked — the
+    trace field is data, not a license to link arbitrary local files."""
+    trace = result.get("trace")
+    if not trace:
+        return ""
+    try:
+        rel = Path(trace).resolve().relative_to(report_dir.resolve()).as_posix()
+    except Exception:
+        rel = None
+    cmd = html.escape(f'playwright show-trace "{rel or trace}"')
+    link = (f'<a class="tracelink" href="{html.escape(rel, quote=True)}" download>'
+            f'trace.zip 다운로드</a> · ' if rel else f'{html.escape(str(trace))} · ')
+    return f'<b>Trace</b> {link}<code>{cmd}</code><br>'
+
+
+def _insights_html(result: dict) -> str:
+    slow = result.get("slow_steps") or []
+    flaky = (result.get("flaky") or {}).get("steps") or []
+    if not slow and not flaky:
+        return ""
+    parts = []
+    if slow:
+        rows = "".join(
+            f'<div class="a11yrow"><code>{x["duration_ms"]} ms</code>'
+            f'<span class="a11ytag">step {x["step"]} · {html.escape(str(x["action"]))}'
+            f' · {round(x["share"] * 100)}%</span>'
+            f'<span class="a11yname">{html.escape(str(x.get("target") or ""))}'
+            f'{" — " + html.escape(str(x["hint"])) if x.get("hint") else ""}</span></div>'
+            for x in slow)
+        parts.append(f'<section class="panel"><div class="phead"><h2>느린 스텝</h2>'
+                     f'<span class="pnote">{len(slow)}건</span></div>'
+                     f'<div class="pbody">{rows}</div></section>')
+    if flaky:
+        rows = "".join(
+            f'<div class="a11yrow"><code>{html.escape(x["history"])}</code>'
+            f'<span class="a11ytag">step {html.escape(str(x["step"]))} · '
+            f'{html.escape(str(x["action"]))}</span>'
+            f'<span class="a11yname">{x["runs"]}회 중 실패 {x["fails"]}회'
+            f'{", 재시도 통과 " + str(x["retried"]) + "회" if x["retried"] else ""}</span></div>'
+            for x in flaky)
+        parts.append(f'<section class="panel"><div class="phead"><h2>불안정(flaky) 스텝</h2>'
+                     f'<span class="pnote">p 통과 · f 실패 · r 재시도 후 통과 (최신이 오른쪽)</span>'
+                     f'</div><div class="pbody">{rows}</div></section>')
+    return "".join(parts)
 
 
 def _a11y_html(result: dict) -> str:
