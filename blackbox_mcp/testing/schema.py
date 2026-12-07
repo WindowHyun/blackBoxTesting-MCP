@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..tools.assertion import _KINDS as _ASSERT_KINDS
+from ..tools.assertion import NEEDS_EXPECTED
 from ..tools.interact import _ACTIONS as _INTERACT_ACTIONS
 from ..tools.interact import _NEEDS_VALUE as _INTERACT_NEEDS_VALUE
 from . import secrets
@@ -56,8 +57,8 @@ class _Spec:
 
 
 _ASSERT = _Spec(
-    required=("kind", "target"), optional=("expected",),
-    str_fields=("target",),
+    required=("kind", "target"), optional=("expected", "timeout_ms"),
+    str_fields=("target",), int_fields=("timeout_ms",),
     enums=(("kind", tuple(sorted(_ASSERT_KINDS))),))
 
 # Mirrors runner._dispatch_resolved — one entry per action it can run. The
@@ -184,13 +185,15 @@ def _validate_step(step_no: int, step: Any) -> list[dict]:
     if action == "wait" and step.get("ms") is None and step.get("selector") is None:
         out.append(_issue(step_no, action, ERROR, None,
                           "'ms' 또는 'selector' 중 하나가 필요합니다"))
-    if action in ("assert", "assert_") and step.get("kind") == "count":
+    if action in ("assert", "assert_") and step.get("kind") in NEEDS_EXPECTED:
+        kind = step.get("kind")
         exp = step.get("expected")
         if exp is None:
+            what = "(숫자)" if kind == "count" else "(비교할 값)"
             out.append(_issue(step_no, action, ERROR, "expected",
-                              "kind='count'에는 'expected'(숫자)가 필요합니다 — 없으면 "
+                              f"kind='{kind}'에는 'expected'{what}가 필요합니다 — 없으면 "
                               "항상 실패합니다"))
-        else:
+        elif kind == "count":
             try:
                 int(exp)
             except (TypeError, ValueError):

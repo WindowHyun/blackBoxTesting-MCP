@@ -235,7 +235,7 @@ Claude 입력창에 `/`를 치면 아래 명령이 뜬다. **ui-blackbox 도구�
 
 | 그룹 | Tool |
 |---|---|
-| 코어 | `navigate` · `snapshot`(a11y/dom) · `screenshot` · `interact` · `assert_` · `get_console_logs` · `get_network_errors` |
+| 코어 | `navigate` · `snapshot`(a11y/dom) · `screenshot` · `interact` · `assert_`(텍스트/URL/개수 **+ 입력값·활성·체크·속성·숨김**, `timeout_ms`로 통과까지 자동 재시도) · `get_console_logs` · `get_network_errors` |
 | 확장 | `wait` · `switch_frame` · `expect_dialog` · `reset_session` · `use_real_browser` · `dismiss_banners` · `status` |
 | 로그인 상태 | `save_state` · `load_state` · `list_states` — 한 번 로그인한 상태(쿠키+localStorage)를 저장해 headless/CI에서 재사용, 역할 전환 |
 | 네트워크 모킹 | `mock_route` · `unmock_route` — 불안정/미구현 API를 오프라인 응답으로 결정화 |

@@ -338,7 +338,18 @@ API:
   debounce된 실시간 검색에는 여전히 `type_keys`가 맞다. 실제 IME 조합
   (keyCode 229 + composition 이벤트)은 어떤 자동화도 재현하지 못한다.
 - **assert_ (CT-05):** kind ∈ {text_visible, element_visible, url_is,
-  url_contains, count}. count는 expected=숫자와 일치 검사.
+  url_contains, count} + 요소 상태 {text_equals, value_is, enabled, disabled,
+  checked, unchecked, attribute, text_hidden, element_hidden}.
+  - count는 expected=숫자, `text_equals`/`value_is`는 expected=정확한 문자열
+    (`text_equals`만 공백 정규화, 대소문자 구분), `attribute`는 `name=value`(첫 `=`에서 분리) 또는 `name`(존재 여부).
+  - 요소 상태 kind는 D2 체인으로 해석한 **첫 매치**를 검사하고, 없으면 즉시
+    "요소를 찾을 수 없음"으로 실패(Playwright 30s 자동대기 회피 — `count()` 선행 + 호출별 `timeout=1000`).
+    입력/체크 불가 요소는 예외가 아니라 `검사 불가: …` 사유로 실패.
+  - `timeout_ms`(기본 0=1회 평가, 상한 60s): 통과할 때까지 250ms 간격 재평가, 결과에
+    `waited_ms`/`attempts`. 즉시 통과하면 지연 없음.
+  - 자격증명 필드(`type=password`)의 `value_is`는 결과의 `actual`/`expected`를 `***`로
+    마스킹(`sensitive: true`) — 실패 비교에서도 실제 값이 리포트에 남지 않는다.
+  - 스키마: `value_is`/`text_equals`/`attribute`/`count`는 `expected` 필수(`validate_scenario`가 사전 점검).
 - **wait (CT-08):** ms 주어지면 고정 대기, selector 주어지면 등장/텍스트 변경 대기.
 - **expect_dialog (CT-10):** `page.on("dialog", ...)`로 핸들러를 arm 하거나
   `page.expect_event("dialog")` 컨텍스트로 대기 → `dialog.message()`로 텍스트
@@ -745,6 +756,12 @@ maxlength·select 옵션·accept)과 구조(링크·표·모달·iframe)에서 �
 ## 13. 공식 문서 검증 기록 (Verification Log)
 
 이 설계의 외부 API 가정은 아래 공식 소스로 대조 검증함.
+
+**Playwright 요소 상태 API (실측, 2026-12, Chromium, 이 세션에서 프로브로 확인)** — `Locator.is_enabled/is_disabled/is_checked/
+input_value/get_attribute/inner_text` 모두 요소가 없으면 `timeout`(기본 30s)까지 자동 대기한다 →
+`count()==0` 선행 + `timeout=1000` 지정. `is_checked`는 체크 불가 요소(`<p>`)에서, `input_value`는
+비입력 요소에서 예외를 던진다(→ "검사 불가"로 변환). `is_enabled`는 `disabled` 속성뿐 아니라
+조상 `<fieldset disabled>`도 반영한다.
 
 **MCP Python SDK (FastMCP)** — `modelcontextprotocol/python-sdk` README
 - `from mcp.server.fastmcp import FastMCP` / `@mcp.tool()` 데코레이터 ✅

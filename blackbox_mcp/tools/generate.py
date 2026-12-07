@@ -62,8 +62,11 @@ _STEP_SCHEMA = {
                  "_note": "type=한 번에 값 설정(빠름, key 이벤트 없음) · "
                           "type_keys=실제 키 입력(자동완성/글자수/키 필터용)"},
     "assert": {"action": "assert", "kind": "text_visible|element_visible|url_is|"
-                                           "url_contains|count", "target": "<...>",
-               "expected": "<for count>"},
+                                           "url_contains|count|text_equals|value_is|"
+                                           "enabled|disabled|checked|unchecked|attribute|"
+                                           "text_hidden|element_hidden", "target": "<...>",
+               "expected": "<count 숫자 · text_equals/value_is 문자열 · attribute 'name=value'>",
+               "timeout_ms": "<선택: 통과할 때까지 재확인(ms)>"},
 }
 
 

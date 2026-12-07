@@ -1,0 +1,17 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>states</title></head><body>
+<input id="name" aria-label="이름" value="홍길동">
+<input id="pw" type="password" aria-label="비밀번호" value="hunter2-pass">
+<input id="agree" type="checkbox" aria-label="동의" checked>
+<input id="news" type="checkbox" aria-label="수신">
+<button id="go" disabled>제출</button>
+<button id="ok">확인</button>
+<a id="lnk" href="/docs" data-kind="nav">문서</a>
+<p id="msg">  안녕   하세요
+  세계 </p>
+<div id="spinner">로딩 중…</div>
+<div id="late" style="display:none">지연 결과</div>
+<script>
+  setTimeout(function(){ document.getElementById('late').style.display='block'; }, 600);
+  setTimeout(function(){ document.getElementById('spinner').remove(); }, 600);
+</script>
+</body></html>

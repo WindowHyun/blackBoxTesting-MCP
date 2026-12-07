@@ -183,8 +183,10 @@ async def _dispatch_resolved(step: dict) -> dict:
             out["ai_suggestion"] = "element not found or not actionable — selector may have changed"
 
     elif action in ("assert", "assert_"):
-        res = await assert_(step["kind"], step["target"], step.get("expected"))
-        out.update(expected=step.get("expected") or step["kind"], actual=res.get("actual"),
+        res = await assert_(step["kind"], step["target"], step.get("expected"),
+                            step.get("timeout_ms") or 0)
+        # res["expected"] is already masked for a credential field's value_is.
+        out.update(expected=res.get("expected") or step["kind"], actual=res.get("actual"),
                    passed=bool(res.get("passed")))
         out["ai_reason"] = f"{step['kind']} {'held' if res.get('passed') else 'did not hold'}"
         if not res.get("passed"):
