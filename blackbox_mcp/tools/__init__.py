@@ -32,6 +32,7 @@ _TOOL_MODULES = (
     "state",
     "mock",
     "scenario",
+    "validate",
     "savereport",
     "generate",
     "library",

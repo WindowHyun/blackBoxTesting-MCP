@@ -50,6 +50,8 @@ _MATRIX = (
     "(reset 후엔 다시 걸 것)\n"
     "- 에러 페이지 자체를 검증 → navigate 스텝에 `expect_status` "
     "(mock_route status=500과 조합하면 오프라인 검증 가능)\n"
+    "- 시나리오를 저장·실행하기 전 → `validate_scenario`(오타·누락 필드·타입 오류 점검; "
+    "선택 필드의 오타는 에러 없이 무시돼 기본 동작으로 실행된다)\n"
     "- 원인 불명 실패 → `status`로 세션 상태 확인 + `get_console_logs`/"
     "`get_network_errors`로 증거 수집\n"
     "- 페이지 구조를 모름 → `snapshot`(트리) 또는 `generate_scenario`(작성 키트)")

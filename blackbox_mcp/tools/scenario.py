@@ -1,7 +1,7 @@
 """SM-01: run_scenario — execute a JSON scenario and report results."""
 from __future__ import annotations
 
-from ..testing import report, runner
+from ..testing import report, runner, schema
 from ._registry import tool
 
 
@@ -13,7 +13,10 @@ from ._registry import tool
                   "run fails (open with `playwright show-trace`). "
                   "fail_on_js_error fails a step whose assertion held but whose "
                   "page threw an uncaught JS exception (default off — the error "
-                  "is always recorded either way).")
+                  "is always recorded either way). strict=True refuses to run when "
+                  "validation finds ANY issue (unknown keys, wrong types…) and "
+                  "returns the list instead; by default issues are only recorded "
+                  "under result['validation'].")
 async def run_scenario(
     steps: list[dict],
     name: str = "scenario",
@@ -24,7 +27,13 @@ async def run_scenario(
     screenshot_each: bool = False,
     trace_on_failure: bool = False,
     fail_on_js_error: bool = False,
+    strict: bool = False,
 ) -> dict:
+    if strict:
+        issues = schema.validate_steps(steps)
+        if issues:
+            return {"ok": False, "aborted": "strict validation failed — nothing was run",
+                    "validation": schema.as_validation(issues)}
     result = await runner.run(
         steps, name=name, description=description,
         continue_on_fail=continue_on_fail, screenshot_each=screenshot_each,

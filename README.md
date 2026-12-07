@@ -235,7 +235,7 @@ Example: `/ui-test` → `open example.com, click the login button, take a screen
 
 ---
 
-## 🧰 MCP Tools (30)
+## 🧰 MCP Tools (31)
 
 | Group | Tools |
 |---|---|
@@ -246,7 +246,7 @@ Example: `/ui-test` → `open example.com, click the login button, take a screen
 | Auth state | `save_state` · `load_state` · `list_states` — export login (cookies+localStorage) once, reuse headless/in CI, swap roles |
 | Network mock | `mock_route` · `unmock_route` — deterministic offline responses for flaky/unbuilt APIs |
 | Scenario & report | `run_scenario` (incl. `trace_on_failure`) · `generate_scenario` · `save_report` |
-| Library | `save_scenario` · `load_scenario` · `list_scenarios` |
+| Library | `save_scenario` · `load_scenario` · `list_scenarios` · `validate_scenario` — lint steps (typo'd keys, wrong types, unset `${VAR}`) without running them |
 
 ### 🎯 무엇을 잡고 무엇을 놓치는가
 
@@ -285,6 +285,8 @@ ui-blackbox run a b c --junit results.xml       # suite + JUnit for CI
 ui-blackbox run a b c --parallel 3              # one isolated subprocess each
 ui-blackbox run a b c --parallel 3 --timeout 300  # per-scenario watchdog (sec)
 ui-blackbox run smoke --trace-on-failure        # keep a Playwright trace.zip only on failure
+ui-blackbox validate smoke_login ./steps.json   # lint steps, run nothing (no browser)
+ui-blackbox run smoke_login --strict            # refuse to run (exit 2) on ANY schema issue
 ui-blackbox doctor                              # browser/dirs/config self-check
 ```
 
@@ -299,6 +301,11 @@ Exit codes: `0` all passed · `1` a step failed · `2` usage/infra error.
 In chat, the `status` tool reports version/mode/liveness for debugging.
 
 **Good to know:**
+- **Misspelled optional keys are ignored, not rejected** — `"retyr": 2` runs with no
+  retries, `"expect_staus": 404` falls back to the default verdict. Every run now records
+  these under `validation` in the report (JSON/MD/HTML "스키마" chapter) without changing
+  the verdict; `ui-blackbox validate` lints ahead of time and `--strict` makes any issue a
+  hard stop. Keys starting with `_` are treated as comments.
 - `navigate` **fails on HTTP ≥ 400** (a 500/404 is not a green step). Add
   `"expect_status": 404` to a step to assert an error page on purpose.
 - Failure `reason`/`suggestion` in a CLI report are **rule-based hints**; in

@@ -379,6 +379,16 @@ def _render_markdown(result: dict) -> str:
         lines += ["", f"## 접근성 발견 ({len(a11y)})"]
         for f in a11y[:20]:
             lines.append(f"- `{f.get('type')}` <{f.get('tag')}> {f.get('name') or f.get('info') or ''}")
+    val = result.get("validation") or {}
+    if val.get("issues"):
+        lines += ["", f"## 시나리오 스키마 점검 (오류 {val.get('errors', 0)} · "
+                      f"경고 {val.get('warnings', 0)})",
+                  "_실행은 그대로 진행됐지만, 시나리오가 작성자의 의도와 다르게 동작했을 "
+                  "수 있습니다 — 오타·타입 오류·미설정 환경변수 등._"]
+        for it in val["issues"][:30]:
+            where = f"step {it.get('step')}" if it.get("step") else "scenario"
+            lines.append(f"- {'❌' if it.get('level') == 'error' else '⚠️'} {where}: "
+                         f"{it.get('message')}")
     lines += ["", "---",
               "_실패 원인·제안은 **규칙 기반 힌트**입니다 — 대화형(Claude) 실행 시 "
               "호스트 LLM이 분석으로 보강합니다._"]
@@ -745,6 +755,11 @@ def _render_html(result: dict, report_dir: Path) -> str:
     a11y_panel = _a11y_html(result)
     if a11y_panel:
         chapters.append(("ch-a11y", "접근성", len(result.get("a11y_findings") or []), a11y_panel))
+    val_panel = _validation_html(result)
+    if val_panel:
+        chapters.append(("ch-schema", "스키마",
+                         len((result.get("validation") or {}).get("issues") or []),
+                         val_panel))
     # A single chapter (the common case: just Steps, nothing to switch
     # between) renders exactly as before — no sidebar, no script.
     body_html = _chapters_html(chapters) if len(chapters) > 1 else steps_panel
@@ -982,6 +997,24 @@ def _a11y_html(result: dict) -> str:
     return (f'<section class="panel"><div class="phead"><h2>접근성 발견</h2>'
            f'<span class="pnote">{len(a11y)}건</span></div>'
            f'<div class="pbody">{items}</div></section>')
+
+
+def _validation_html(result: dict) -> str:
+    """Scenario schema issues (typos, wrong types, unset ${VAR}). Reuses the
+    a11y row styling — same "finding list" shape, so no new CSS."""
+    val = result.get("validation") or {}
+    issues = val.get("issues") or []
+    if not issues:
+        return ""
+    rows = "".join(
+        f'<div class="a11yrow"><code>{html.escape(str(i.get("level")))}</code>'
+        f'<span class="a11ytag">step {html.escape(str(i.get("step") or "-"))}</span>'
+        f'<span class="a11yname">{html.escape(str(i.get("message")))}</span></div>'
+        for i in issues[:30])
+    return (f'<section class="panel"><div class="phead"><h2>시나리오 스키마 점검</h2>'
+            f'<span class="pnote">오류 {int(val.get("errors", 0))} · '
+            f'경고 {int(val.get("warnings", 0))}</span></div>'
+            f'<div class="pbody">{rows}</div></section>')
 
 
 def _b64(path: Path, base: Path) -> str | None:

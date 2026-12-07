@@ -36,8 +36,6 @@ _SENSITIVE_SUBSTR = {"password", "passwd", "pwd", "token", "secret",
 _SENSITIVE_TOKENS = {"pw", "otp", "pin", "pass"}
 # Korean field/selector names commonly used for credentials.
 _SENSITIVE_KO = ("비밀번호", "패스워드", "암호", "인증번호")
-# Back-compat name (tests/other modules may import it).
-_SENSITIVE_KEYS = _SENSITIVE_SUBSTR
 
 _TOKEN_SPLIT = re.compile(r"[^a-z0-9]+")
 

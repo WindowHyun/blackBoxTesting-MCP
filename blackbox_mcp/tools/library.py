@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from ..testing import library
+from ..testing import library, schema
 from ._registry import tool
 
 
@@ -14,7 +14,13 @@ async def save_scenario(name: str, steps: list[dict], overwrite: bool = False) -
         path = library.save(name, steps, overwrite=overwrite)
     except FileExistsError as e:
         return {"ok": False, "error": str(e), "exists": True}
-    return {"ok": True, "path": path, "steps": len(steps)}
+    out: dict = {"ok": True, "path": path, "steps": len(steps)}
+    # Saved either way (a draft with a known gap is still worth keeping), but
+    # surface authoring mistakes now rather than at the next CI run.
+    issues = schema.validate_steps(steps)
+    if issues:
+        out["validation"] = schema.as_validation(issues)
+    return out
 
 
 @tool(description="Load a saved scenario by name; returns its step array for run_scenario.")

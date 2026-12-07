@@ -231,7 +231,7 @@ Claude 입력창에 `/`를 치면 아래 명령이 뜬다. **ui-blackbox 도구�
 
 ---
 
-## 🧰 MCP Tools (25)
+## 🧰 MCP Tools (31)
 
 | 그룹 | Tool |
 |---|---|
@@ -240,7 +240,7 @@ Claude 입력창에 `/`를 치면 아래 명령이 뜬다. **ui-blackbox 도구�
 | 로그인 상태 | `save_state` · `load_state` · `list_states` — 한 번 로그인한 상태(쿠키+localStorage)를 저장해 headless/CI에서 재사용, 역할 전환 |
 | 네트워크 모킹 | `mock_route` · `unmock_route` — 불안정/미구현 API를 오프라인 응답으로 결정화 |
 | 시나리오·리포트 | `run_scenario`(`trace_on_failure` 포함) · `generate_scenario` · `save_report` |
-| 라이브러리 | `save_scenario` · `load_scenario` · `list_scenarios` |
+| 라이브러리 | `save_scenario` · `load_scenario` · `list_scenarios` · `validate_scenario`(실행 없이 스텝 점검 — 필드 오타·타입 오류·미설정 `${VAR}`) |
 
 > **모든 테스트 흐름은 리포트로 끝난다.** 임의 도구 호출(navigate/interact/assert…)은
 > 자동 기록되고, 마지막에 `save_report`가 JSON/MD/HTML 리포트를 남긴다(슬래시 명령은
@@ -262,6 +262,8 @@ ui-blackbox run a b c --junit results.xml       # 스위트 + CI용 JUnit
 ui-blackbox run a b c --parallel 3              # 시나리오당 격리 서브프로세스
 ui-blackbox run a b c --parallel 3 --timeout 300  # 시나리오당 워치독(초)
 ui-blackbox run smoke --trace-on-failure        # 실패한 실행만 Playwright trace.zip 보존
+ui-blackbox validate smoke_login ./steps.json   # 스텝만 점검, 실행 안 함(브라우저 불필요)
+ui-blackbox run smoke_login --strict            # 스키마 이슈가 하나라도 있으면 실행 거부(exit 2)
 ui-blackbox doctor                              # 브라우저/디렉토리/설정 자가진단
 ```
 

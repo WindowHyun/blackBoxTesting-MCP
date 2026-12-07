@@ -402,6 +402,17 @@ SM-01~04와 함께(또는 직후) 구현한다.
 }
 ```
 - `${ENV_VAR}` 치환: 자격증명은 env/.env에서 주입, 리포트엔 마스킹(제약).
+- **스텝 검증(`testing/schema.py`, 순수 함수 — 브라우저·MCP SDK 불필요):** 러너는 선택
+  필드를 `step.get()`으로 읽으므로 오타(`retyr`, `expect_staus`, `timeout_ms` 철자 오류)는
+  에러 없이 **무시되어 기본 동작으로 실행**된다. `validate_steps`가 알 수 없는 action/필드
+  (difflib로 "~를 의도하셨나요?"), 필수 필드 누락, 타입·enum 오류, `value` 필요 액션,
+  `count`의 `expected`, 미설정 `${VAR}`(이름만 — 값은 절대 출력 안 함)를 찾는다.
+  `error`=스텝이 의도대로 동작 불가, `warning`=실행은 되나 의도와 다를 가능성. `_`로
+  시작하는 키는 주석으로 무시. **러너 동작은 바뀌지 않는다** — 결과는 리포트의 최상위
+  `validation`(§6.1)에만 남고, 차단은 opt-in(`ui-blackbox run --strict`,
+  `run_scenario(strict=True)`). 사전 점검: `ui-blackbox validate`, MCP `validate_scenario`;
+  `save_scenario`는 저장은 하되 결과에 `validation`을 동봉한다. `SPECS`는 `runner.
+  _dispatch_resolved`의 분기와 1:1이어야 하며 `tests/test_schema.py`가 양방향으로 감시한다.
 
 ### 5.5 라이브러리 (SL)
 | Tool | 시그니처 | 우선순위 |
@@ -485,6 +496,11 @@ SM-01~04와 함께(또는 직후) 구현한다.
     }
   ],
   "a11y_findings": [],                   // SM-09: role/label 누락 등
+  "validation": {                        // 시나리오 스키마 점검(§5.4) — 이슈가 있을 때만 존재
+    "errors": 0, "warnings": 1,          // 실행 판정에는 영향 없음(정보용)
+    "issues": [{ "step": 1, "action": "navigate", "level": "warning",
+                 "field": "expect_staus", "message": "…'expect_status'를 의도하셨나요?" }]
+  },
   "regression": {                        // SM-07: 직전 실행 대비
     "previous_run": "2026-06-23T18:00:00",
     "changed": [{ "step": 4, "from": "passed", "to": "failed" }]

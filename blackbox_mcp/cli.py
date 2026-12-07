@@ -9,6 +9,8 @@ server, stdout here is ours — printing is fine.
     ui-blackbox run ./steps.json --format all        # step file
     ui-blackbox run a b c --junit results.xml        # suite + JUnit for CI
     ui-blackbox run a b c --parallel 3               # one subprocess each
+    ui-blackbox validate smoke_login ./steps.json    # lint steps, run nothing
+    ui-blackbox run smoke_login --strict             # refuse to run on ANY issue
     ui-blackbox doctor                               # environment self-check
 """
 from __future__ import annotations
@@ -74,6 +76,7 @@ async def _run_all(items: list[tuple[str, list[dict]]], args) -> list[dict]:
                                        screenshot_each=args.screenshot_each,
                                        trace_on_failure=args.trace_on_failure,
                                        fail_on_js_error=args.fail_on_js_error)
+                _print_issues((res.get("validation") or {}).get("issues") or [])
                 if res.get("trace"):
                     print(f"  trace: {res['trace']}  (playwright show-trace로 열기)")
                 files = report.save(res, formats=args.format)
@@ -134,6 +137,39 @@ def _write_junit(results: list[dict], path: str) -> None:
     print(f"  junit: {path}")
 
 
+def _print_issues(issues: list[dict], indent: str = "  ", file=None) -> None:
+    """Schema issues, one per line (errors and warnings both). ``file`` lets a
+    failure path keep the list on the same stream as its error header."""
+    from .testing import schema
+    for issue in issues:
+        print(f"{indent}{schema.format_issue(issue)}", file=file or sys.stdout)
+
+
+def _cmd_validate(args) -> int:
+    """Lint scenarios without launching a browser.
+
+    Exit 0 = no errors (warnings allowed unless --strict), 1 = problems found,
+    2 = a scenario could not be loaded at all.
+    """
+    from .testing import schema
+    bad = False
+    for ref in args.scenario:
+        try:
+            name, steps = _load_steps(ref)
+        except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+        issues = schema.validate_steps(steps)
+        c = schema.counts(issues)
+        failing = c["errors"] or (args.strict and c["warnings"])
+        bad = bad or bool(failing)
+        mark = "FAIL" if failing else ("WARN" if issues else "OK")
+        print(f"{mark} {name} ({len(steps)} steps · {c['errors']} error(s) · "
+              f"{c['warnings']} warning(s))")
+        _print_issues(issues)
+    return EXIT_FAILED if bad else EXIT_OK
+
+
 def _norm_exit(code: int) -> int:
     """Map a child process return code to our exit taxonomy. A signal death
     (negative code, e.g. OOM-killed browser = -9) or any unexpected value is an
@@ -169,6 +205,8 @@ def _run_parallel(refs: list[str], args) -> int:
                     cmd.append("--trace-on-failure")
                 if args.fail_on_js_error:
                     cmd.append("--fail-on-js-error")
+                if args.strict:
+                    cmd.append("--strict")
                 proc = await asyncio.create_subprocess_exec(*cmd, env=child_env)
                 procs.append(proc)
                 try:
@@ -229,6 +267,19 @@ def _cmd_run(args) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
 
+    if args.strict:
+        from .testing import schema
+        dirty = False
+        for name, steps in items:
+            issues = schema.validate_steps(steps)
+            if issues:
+                dirty = True
+                print(f"error: --strict: '{name}' has {len(issues)} schema issue(s):",
+                      file=sys.stderr)
+                _print_issues(issues, file=sys.stderr)
+        if dirty:
+            print("nothing was run.", file=sys.stderr)
+            return EXIT_ERROR
     from .bootstrap import ensure_chromium
     ensure_chromium()
     try:
@@ -377,6 +428,9 @@ def main(argv: list[str] | None = None) -> int:
     run_p.add_argument("--fail-on-js-error", action="store_true",
                        help="fail a step whose assertion held but whose page threw "
                             "an uncaught JS exception (always recorded either way)")
+    run_p.add_argument("--strict", action="store_true",
+                       help="refuse to run (exit 2) if scenario validation finds ANY "
+                            "issue — unknown keys, wrong types, unset ${VAR}")
     run_p.add_argument("--junit", metavar="PATH",
                        help="also write a JUnit XML report (sequential runs only)")
     run_p.add_argument("--parallel", type=int, default=1, metavar="N",
@@ -384,6 +438,13 @@ def main(argv: list[str] | None = None) -> int:
     run_p.add_argument("--timeout", type=float, default=600.0, metavar="SEC",
                        help="per-scenario watchdog for --parallel (default 600s)")
     run_p.set_defaults(func=_cmd_run)
+
+    val_p = sub.add_parser("validate", help="lint scenario step files (no browser)")
+    val_p.add_argument("scenario", nargs="+",
+                       help="library scenario name or path to a steps .json file")
+    val_p.add_argument("--strict", action="store_true",
+                       help="treat warnings (unknown keys, unset ${VAR}) as failures")
+    val_p.set_defaults(func=_cmd_validate)
 
     doc_p = sub.add_parser("doctor", help="check browser/dirs/network/config health")
     doc_p.add_argument("--url", metavar="URL",

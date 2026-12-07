@@ -36,7 +36,7 @@ from ..tools.snapshot import snapshot
 from ..tools.state import load_state, save_state
 from ..tools.tabs import switch_tab
 from ..tools.wait import wait
-from . import report, secrets
+from . import report, schema, secrets
 
 
 def empty_result(name: str) -> dict[str, Any]:
@@ -344,6 +344,14 @@ async def run(
     run_id = report.new_run_id()
     result["run_id"] = run_id
     run_tag = f"{run_id}_{name}"
+
+    # Authoring mistakes (typo'd optional keys, wrong types, unset ${VAR}).
+    # Informational only: the run itself is unchanged — each step still
+    # passes/fails exactly as it always did — but the report says up front that
+    # the scenario may not be doing what its author meant.
+    issues = schema.validate_steps(steps)
+    if issues:
+        result["validation"] = schema.as_validation(issues)
 
     # Playwright tracing: armed up front, kept only if the run fails —
     # trace.zip (DOM/network/console timeline, `playwright show-trace`) is far
