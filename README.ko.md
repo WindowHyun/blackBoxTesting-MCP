@@ -259,7 +259,10 @@ Claude 입력창에 `/`를 치면 아래 명령이 뜬다. **ui-blackbox 도구�
 ui-blackbox run smoke_login                     # 라이브러리 시나리오 → exit 0/1
 ui-blackbox run ./steps.json --format all       # 스텝 .json 파일
 ui-blackbox run a b c --junit results.xml       # 스위트 + CI용 JUnit
-ui-blackbox run a b c --parallel 3              # 시나리오당 격리 서브프로세스
+ui-blackbox run a b c --parallel 3 --junit r.xml  # 시나리오당 격리 서브프로세스, JUnit은 하나로 병합
+ui-blackbox run --all --tag smoke               # 라이브러리 전체 중 'smoke' 태그 스텝이 있는 시나리오만
+ui-blackbox run --all --priority high           # …또는 우선순위(플래그 반복 = 하나라도 일치)
+ui-blackbox list --tag 'JIRA-*'                 # 필터가 고르는 시나리오 미리보기(글롭 가능)
 ui-blackbox run a b c --parallel 3 --timeout 300  # 시나리오당 워치독(초)
 ui-blackbox run smoke --trace-on-failure        # 실패한 실행만 Playwright trace.zip 보존
 ui-blackbox validate smoke_login ./steps.json   # 스텝만 점검, 실행 안 함(브라우저 불필요)

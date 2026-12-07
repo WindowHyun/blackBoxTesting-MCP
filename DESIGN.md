@@ -661,7 +661,17 @@ maxlength·select 옵션·accept)과 구조(링크·표·모달·iframe)에서 �
   자식은 `REPORT_RETENTION=0`으로 돌고 부모가 종료 후 1회 정리(형제 간 리포트 삭제
   경쟁 제거), `--timeout SEC`(기본 600) 워치독으로 멈춘 자식은 kill 후 error 처리,
   시그널사(음수 rc, OOM=-9 등)는 **성공 아닌 error**로 매핑, KeyboardInterrupt 시
-  자식 서브프로세스를 kill(브라우저 고아 방지). `--junit`은 순차 실행 전용.
+  자식 서브프로세스를 kill(브라우저 고아 방지).
+  **`--junit` 병합(2026-12):** 각 자식이 임시 디렉터리에 자기 JUnit을 쓰고 부모가 `<testsuites>` 하나로
+  병합(실행 순서 유지). 타임아웃 kill·크래시로 파일이 없거나 깨진 자식은 **실패 testsuite를 합성**
+  해 넣는다 — 병합본에서 조용히 빠지면 CI가 실행되지 않은 시나리오를 녹색으로 보기 때문.
+- **선택 필터 `--tag`/`--priority`/`--all`, `ui-blackbox list` (2026-12):** 스텝의 `tag`
+  (요구사항/이슈 ID)·`priority`는 원래 리포트용 passthrough였다. 필터는 **시나리오 단위**로 고른다 —
+  "해당 태그/우선순위 스텝을 하나라도 가진 시나리오 전체"를 실행(스텝 단위 선택은 login→act→assert
+  의존을 깨 엉뚱한 이유로 실패시킴). `--tag`는 대소문자 무시·글롭(`JIRA-*`), 플래그 반복은 OR, tag와
+  priority를 함께 주면 AND. `--all`은 라이브러리 전체를 후보로 삼는다. **필터가 0건이면 exit 2**
+  (오타 난 태그가 게이트를 조용히 녹색으로 만들지 않도록 pytest의 "no tests collected"와 같은 취지).
+  `--parallel`은 부모가 선택한 ref만 자식에 넘긴다. `list`는 같은 필터가 고르는 목록과 라벨을 보여준다.
 - 시나리오 하나가 예외로 죽어도(브라우저 기동 실패·디스크 풀 등) 합성 error 결과로
   기록하고 스위트를 계속 — 완료 결과·JUnit이 유실되지 않는다.
 - `ui-blackbox doctor` — 브라우저 해석 가능 여부·출력 디렉토리 쓰기 가능·유효 설정

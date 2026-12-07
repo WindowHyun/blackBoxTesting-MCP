@@ -284,7 +284,10 @@ runner, same reports, plus an exit code and JUnit XML:
 ui-blackbox run smoke_login                     # library scenario → exit 0/1
 ui-blackbox run ./steps.json --format all       # a steps .json file
 ui-blackbox run a b c --junit results.xml       # suite + JUnit for CI
-ui-blackbox run a b c --parallel 3              # one isolated subprocess each
+ui-blackbox run a b c --parallel 3 --junit r.xml  # one isolated subprocess each, ONE merged JUnit
+ui-blackbox run --all --tag smoke               # whole library, only scenarios with a 'smoke'-tagged step
+ui-blackbox run --all --priority high           # …or a priority (repeat a flag = any of)
+ui-blackbox list --tag 'JIRA-*'                 # preview what a filter selects (globs ok)
 ui-blackbox run a b c --parallel 3 --timeout 300  # per-scenario watchdog (sec)
 ui-blackbox run smoke --trace-on-failure        # keep a Playwright trace.zip only on failure
 ui-blackbox validate smoke_login ./steps.json   # lint steps, run nothing (no browser)

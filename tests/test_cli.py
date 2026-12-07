@@ -57,12 +57,6 @@ def test_cli_unknown_scenario_exit_2(tmp_path, monkeypatch, capsys):
     assert "error" in capsys.readouterr().err
 
 
-def test_cli_junit_with_parallel_rejected(capsys):
-    code = cli.main(["run", "a", "b", "--parallel", "2", "--junit", "x.xml"])
-    assert code == cli.EXIT_ERROR
-    assert "junit" in capsys.readouterr().err.lower()
-
-
 def test_cli_doctor_ok(capsys):
     assert cli.main(["doctor"]) == cli.EXIT_OK
     out = capsys.readouterr().out

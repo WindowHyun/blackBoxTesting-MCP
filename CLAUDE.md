@@ -23,7 +23,7 @@ python -m venv .venv
 
 ## 아키텍처 지도 (어디에 뭐가 있나)
 - `blackbox_mcp/server.py` — FastMCP 부팅: `ensure_chromium()` → `register_all()` → `mcp.run()`, lifespan으로 세션 정리
-- `blackbox_mcp/cli.py` — CI 진입점(`ui-blackbox run/doctor`): MCP 없이 runner/report 직접 호출, exit code+JUnit, `--parallel`은 서브프로세스 격리
+- `blackbox_mcp/cli.py` — CI 진입점(`ui-blackbox run/list/validate/doctor`): MCP 없이 runner/report 직접 호출, exit code+JUnit, `--parallel`은 서브프로세스 격리
 - `blackbox_mcp/tools/` — **MCP Tool = 파일 1개**. `_registry.py`의 `@tool`로 등록(`@prompt`=슬래시 명령은 `_prompts.py`). register_all이 액션 도구를 recorder로 래핑
 - `blackbox_mcp/browser/` — `session.py`(싱글톤 + 4 모드: 번들/채널·스텔스/영구프로필/CDP — DESIGN §3.7), `listeners.py`(콘솔/네트워크 버퍼), `locator.py`(D2 체인)
 - `blackbox_mcp/testing/` — `runner.py`(시나리오+trace_on_failure), `report.py`(JSON/MD/HTML+회귀+리테인션), `recorder.py`(액션 자동 기록→save_report), `export.py`(기록→시나리오 스텝 변환, 순수 — 리터럴 자격증명은 `${VAR}`로 치환, 리포트 `raw`가 아니라 호출 인자에서 빌드), `library.py`, `secrets.py`(마스킹), `casegen.py`(분석→케이스 시드, 순수), `schema.py`(스텝 검증 — 러너가 읽는 키와 `SPECS`를 일치시킬 것, `tests/test_schema.py`가 드리프트 감시)
@@ -85,7 +85,7 @@ GitHub Release 발행 또는 Actions `Release → Run workflow`).
 - FastMCP Context 주입은 **타입 어노테이션 기반** — `ctx: Context | None = None`처럼 어노테이션 필수, 없으면 스키마에 입력 파라미터로 노출된다(DESIGN §13).
 - 리포트↔스크린샷은 **동일 `run_id` 공유**(`result["run_id"]`, `save()`가 파일명에 재사용) → 리테인션이 run 단위로 함께 보관/삭제(DESIGN §7.2). 스크린샷 태그는 `{run_id}_{name}` — id를 앞에 둬 `_STAMP_RE`가 name의 숫자에 오염되지 않는다.
 - `register_all`은 멱등(중복 등록 방지 가드). scrub 레지스트리(`secrets._RESOLVED_SECRETS`)는 flow 경계(`recorder.reset`·`runner.run` 종료)에서 clear — 레코드는 append 시점에 이미 스크럽됨.
-- CLI `--parallel` 자식은 `REPORT_RETENTION=0`(부모가 1회 정리), 시그널사는 error, `--timeout` 워치독. stdout이 MCP 파이프가 아니라 print 자유(서버와 달리).
+- CLI `--parallel` 자식은 `REPORT_RETENTION=0`(부모가 1회 정리), 시그널사는 error, `--timeout` 워치독, `--junit`은 자식별 임시 파일을 부모가 병합(죽은 자식은 실패 suite 합성). `--tag/--priority`는 시나리오 단위 선택(스텝 단위 아님), 0건이면 exit 2. stdout이 MCP 파이프가 아니라 print 자유(서버와 달리).
 - navigate 판정은 **상태코드 기반**(`status>=400` 실패, `None`=file://·타임아웃은 통과, 스텝 `expect_status`로 정확 일치 검증). runner·recorder 양쪽 동일.
 - D2 bare-string 체인은 testid→**role+name(흔한 role 순회)**→text — 단, 공백 포함 CSS 신호(`#form input`, `div > a`)는 CSS 프로브가 선행(0건이면 체인 계속 → `Order #123` 같은 텍스트는 텍스트 티어). CSS 즉시 확정은 `# [ ] >` 또는 선행 `.` **이고 공백 없음**일 때만. `locate()`(sync)는 보수적 — 공백 있으면 텍스트. `resolved_by`는 `role=button`처럼 구체 표기.
 - 도구별 체인(DESIGN §4): element_visible은 `resolve(visible_only=True)`(숨은 testid가 가시 매치를 가리지 않게), count는 `resolve_count_population`(testid/role 티어 배제 — 공백 구조 문자열은 CSS 매치 있으면 CSS·없으면 텍스트), wait는 **폴링 재해석** + 단일 결정 전략 프로브 오류는 즉시 실패(`is_single_strategy`).
