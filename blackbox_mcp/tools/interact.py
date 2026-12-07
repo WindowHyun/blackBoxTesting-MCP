@@ -99,6 +99,7 @@ async def interact(action: str, selector: str, value: str | None = None) -> dict
                 "error": f"'{action}' requires a value"}
 
     session = await get_session()
+    session.buffers.mark_requests()      # assert_request's default window starts here
     locator, resolved_by = await resolve(session.root, selector)
     value_resolved = resolve_env(value) if value is not None else None
 

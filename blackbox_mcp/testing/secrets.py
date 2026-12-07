@@ -158,3 +158,55 @@ def mask_step(step: dict, *, sensitive_value: bool = False) -> dict:
                            or is_sensitive_name(str(out.get("selector", "")))):
         out["value"] = mask_value(str(out["value"]))
     return out
+
+
+# ── request URL / body redaction ─────────────────────────────────────────
+# A login POST body or a ?token= query is exactly what a request assertion
+# looks at — and exactly what must not be copied into a report in clear.
+_BODY_MAX_SHOWN = 300
+
+
+def _redact_json(obj):
+    if isinstance(obj, dict):
+        return {k: ("***" if is_sensitive_name(str(k)) and not isinstance(v, (dict, list))
+                    else _redact_json(v)) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_redact_json(v) for v in obj]
+    return obj
+
+
+def redact_url(url: str) -> str:
+    """Mask the values of credential-named query parameters, then scrub()."""
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+    try:
+        parts = urlsplit(url)
+        if parts.query:
+            pairs = [(k, "***" if is_sensitive_name(k) and v else v)
+                     for k, v in parse_qsl(parts.query, keep_blank_values=True)]
+            url = urlunsplit(parts._replace(query=urlencode(pairs, safe="*")))
+    except Exception:
+        pass
+    return scrub(url)
+
+
+def redact_body(body: str | None, limit: int = _BODY_MAX_SHOWN) -> str | None:
+    """A request body made safe to show: credential-named JSON keys / form
+    fields masked, resolved ${VAR} secrets scrubbed, length capped."""
+    if not body:
+        return body
+    import json
+    from urllib.parse import parse_qsl, urlencode
+    text = body
+    try:
+        text = json.dumps(_redact_json(json.loads(body)), ensure_ascii=False)
+    except (ValueError, TypeError):
+        if "=" in body and "\n" not in body.strip() and "{" not in body:
+            try:
+                pairs = parse_qsl(body, keep_blank_values=True)
+                if pairs:
+                    text = urlencode([(k, "***" if is_sensitive_name(k) and v else v)
+                                      for k, v in pairs], safe="*")
+            except Exception:
+                pass
+    text = scrub(text)
+    return text if len(text) <= limit else text[:limit] + f"…(+{len(text) - limit}자)"

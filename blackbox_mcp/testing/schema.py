@@ -43,6 +43,7 @@ _COMMON = ("action", "tag", "priority", "retry")
 _WAIT_UNTIL = ("load", "domcontentloaded", "networkidle", "commit")
 _DIALOG_ACTIONS = ("accept", "dismiss")
 _SNAPSHOT_MODES = ("a11y", "dom")
+_HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
 
 
 @dataclass(frozen=True)
@@ -73,6 +74,13 @@ SPECS: dict[str, _Spec] = {
                       enums=(("type", tuple(sorted(_INTERACT_ACTIONS))),)),
     "assert": _ASSERT,
     "assert_": _ASSERT,
+    "assert_request": _Spec(
+        required=("url_contains",),
+        optional=("method", "status", "body_contains", "count", "scope", "timeout_ms"),
+        str_fields=("url_contains", "method", "body_contains"),
+        int_fields=("status", "count", "timeout_ms"),
+        enums=(("scope", ("action", "all")),
+               ("method", _HTTP_METHODS))),
     "snapshot": _Spec(optional=("mode", "focus", "depth"),
                       str_fields=("focus",), int_fields=("depth",),
                       enums=(("mode", _SNAPSHOT_MODES),)),

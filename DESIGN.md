@@ -350,6 +350,20 @@ API:
   - 자격증명 필드(`type=password`)의 `value_is`는 결과의 `actual`/`expected`를 `***`로
     마스킹(`sensitive: true`) — 실패 비교에서도 실제 값이 리포트에 남지 않는다.
   - 스키마: `value_is`/`text_equals`/`attribute`/`count`는 `expected` 필수(`validate_scenario`가 사전 점검).
+- **assert_request / get_requests (CT-12):** 페이지가 *보낸* 요청을 검증. `get_network_errors`는
+  실패만 알기 때문에 성공 요청까지 담는 `buffers.requests`(`RequestEntry`: url·method·
+  resource_type·post_data(≤4000자)·status·failure)를 `request`/`response`/`requestfailed`
+  리스너로 채운다(응답은 Request **객체 동일성**으로 항목에 매칭, 이후 참조 해제 — 로그가 페이지
+  객체를 붙잡지 않게). 1000건 캡.
+  - **윈도우:** 기본 `scope="action"` = 마지막 `navigate`/`interact` 이후 요청만(`request_mark`).
+    이전 스텝의 요청이 뒤 단언을 통과시키는 오탐을 막는다. `scope="all"`은 세션 전체.
+    실패 시 "세션 전체에는 N건 있음 — scope='all'" 힌트와 최근 요청 목록을 함께 반환.
+  - 필터: `url_contains`(부분문자열)·`method`·`status`(응답 코드)·`body_contains`(원문 +
+    compact-JSON + URL-디코드 형태에 대해 검사 → `"qty":2`, `name=홍길동` 모두 매칭).
+    `count=N`은 정확히 N건, `count=0`은 "전송되지 않음"(예: 검증 실패한 폼은 POST하면 안 됨)이며
+    요청이 늦게 올 수 있으므로 `timeout_ms` 예산을 **끝까지** 기다린 뒤 판정. 그 외는 통과 즉시 반환.
+  - **자격증명 보호:** 결과/리포트에 나가는 URL·바디는 `redact_url`/`redact_body`(자격증명 이름의
+    쿼리·JSON·폼 키 → `***`, 해석된 `${VAR}`는 scrub, 300자 캡)를 거친다. 매칭 자체는 원문 기준.
 - **wait (CT-08):** ms 주어지면 고정 대기, selector 주어지면 등장/텍스트 변경 대기.
 - **expect_dialog (CT-10):** `page.on("dialog", ...)`로 핸들러를 arm 하거나
   `page.expect_event("dialog")` 컨텍스트로 대기 → `dialog.message()`로 텍스트

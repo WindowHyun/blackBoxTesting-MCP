@@ -48,11 +48,28 @@ class NetworkEntry:
     failure: str | None = None
 
 
+@dataclass
+class RequestEntry:
+    """Every request the page made — successes included (``NetworkEntry`` only
+    keeps failures). Lets a test assert "submitting POSTed /api/orders"."""
+    url: str
+    method: str
+    resource_type: str = ""
+    post_data: str | None = None      # truncated to _MAX_BODY; may carry secrets
+    status: int | None = None         # filled in when the response arrives
+    failure: str | None = None
+    ts: float = 0.0
+    # Live Request object until its response/failure arrives (identity match for
+    # the update); dropped afterwards so the log never pins page objects.
+    req: Any = field(default=None, repr=False, compare=False)
+
+
 # Cap so a chatty page (SPA polling, ad errors) can't grow memory without
 # bound on a long-lived session; the newest entries win. Step attribution in
 # runner/recorder slices by index, so a trim mid-step can at worst drop a few
 # old entries from that step's slice — never mis-attribute new ones.
 _MAX_EVENTS = 1000
+_MAX_BODY = 4000          # request bodies kept per entry (assertions + diagnostics)
 
 
 @dataclass
@@ -60,6 +77,10 @@ class EventBuffers:
     console: list[ConsoleEntry] = field(default_factory=list)
     network: list[NetworkEntry] = field(default_factory=list)
     dialogs: list[DialogEntry] = field(default_factory=list)
+    requests: list[RequestEntry] = field(default_factory=list)
+    # Index into ``requests`` set by navigate/interact: "requests since the last
+    # action" is what a post-click assertion means (not the whole session).
+    request_mark: int = 0
     # Set by expect_dialog for the duration of one triggering action. When set,
     # the recorder below hands the dialog to it instead of dismissing.
     #
@@ -79,6 +100,23 @@ class EventBuffers:
         if len(self.network) > _MAX_EVENTS:
             del self.network[:-_MAX_EVENTS]
 
+    def add_request(self, entry: RequestEntry) -> None:
+        self.requests.append(entry)
+        extra = len(self.requests) - _MAX_EVENTS
+        if extra > 0:
+            del self.requests[:extra]
+            self.request_mark = max(0, self.request_mark - extra)
+
+    def mark_requests(self) -> None:
+        self.request_mark = len(self.requests)
+
+    def request_for(self, req: Any) -> RequestEntry | None:
+        # Responses arrive shortly after their request: search from the tail.
+        for e in reversed(self.requests[-300:]):
+            if e.req is req:
+                return e
+        return None
+
     def add_dialog(self, entry: DialogEntry) -> None:
         self.dialogs.append(entry)
         if len(self.dialogs) > _MAX_EVENTS:
@@ -88,6 +126,8 @@ class EventBuffers:
         self.console.clear()
         self.network.clear()
         self.dialogs.clear()
+        self.requests.clear()
+        self.request_mark = 0
         # Not dialog_handler: it belongs to an in-flight expect_dialog, and a
         # buffer clear mid-action must not silently turn its accept into a
         # dismiss. expect_dialog always restores it in a finally.
@@ -109,7 +149,29 @@ def attach(page, buffers: EventBuffers) -> None:
             ConsoleEntry(level=msg.type, text=msg.text, location=loc, ts=time.time())
         )
 
+    def on_request(req) -> None:
+        try:
+            body = None
+            try:
+                body = req.post_data          # None for GET; may raise on binary
+            except Exception:
+                body = None
+            buffers.add_request(RequestEntry(
+                url=req.url, method=req.method,
+                resource_type=getattr(req, "resource_type", "") or "",
+                post_data=body[:_MAX_BODY] if isinstance(body, str) else None,
+                ts=time.time(), req=req))
+        except Exception:
+            pass
+
     def on_response(resp) -> None:
+        try:
+            entry = buffers.request_for(resp.request)
+            if entry is not None:
+                entry.status = resp.status
+                entry.req = None
+        except Exception:
+            pass
         try:
             if resp.status >= 400:
                 buffers.add_network(
@@ -123,6 +185,13 @@ def attach(page, buffers: EventBuffers) -> None:
             pass
 
     def on_request_failed(req) -> None:
+        try:
+            entry = buffers.request_for(req)
+            if entry is not None:
+                entry.failure = (req.failure or "request failed")
+                entry.req = None
+        except Exception:
+            pass
         try:
             buffers.add_network(
                 NetworkEntry(
@@ -181,6 +250,7 @@ def attach(page, buffers: EventBuffers) -> None:
 
     page.on("console", on_console)
     page.on("pageerror", on_page_error)
+    page.on("request", on_request)
     page.on("response", on_response)
     page.on("requestfailed", on_request_failed)
     page.on("dialog", on_dialog)

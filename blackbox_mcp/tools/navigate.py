@@ -15,6 +15,7 @@ from ._registry import tool
                   "domcontentloaded instead of hanging.")
 async def navigate(url: str, wait_until: str | None = None) -> dict:
     session = await get_session()
+    session.buffers.mark_requests()      # assert_request's default window starts here
     # A top-level navigation invalidates any iframe we'd switched into.
     session.set_frame(None)
     wu = wait_until or CONFIG.default_wait_until

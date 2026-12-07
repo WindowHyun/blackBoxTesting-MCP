@@ -12,11 +12,12 @@ import time
 from datetime import datetime
 
 from . import export, report, secrets
+from .secrets import redact_url
 
 # Tools whose calls become report steps. (snapshot/get_* are observational reads
 # and intentionally excluded so they don't add noise to the report.)
 RECORDABLE = {
-    "navigate", "interact", "assert_", "screenshot", "wait",
+    "navigate", "interact", "assert_", "assert_request", "screenshot", "wait",
     "switch_frame", "expect_dialog", "expect_popup", "expect_download",
     "switch_tab", "reset_session", "use_real_browser",
     "dismiss_banners", "save_state", "load_state", "mock_route", "unmock_route",
@@ -126,6 +127,13 @@ def _interpret(name: str, kwargs: dict, result, exc: Exception | None):
         return (r.get("expected") or r.get("kind"), r.get("actual"), ok, None,
                 f"{r.get('kind')} {'held' if ok else 'did not hold'}",
                 None if ok else f"check '{r.get('target')}'")
+    if name == "assert_request":
+        r = result or {}
+        ok = bool(r.get("passed"))
+        want = " ".join(str(x) for x in (kwargs.get("method"), kwargs.get("url_contains")) if x)
+        return (redact_url(want), r.get("actual"), ok, None,
+                f"request {'sent' if ok else 'not as expected'}",
+                None if ok else (r.get("hint") or "url_contains/method/status/scope 확인"))
     if name == "snapshot":
         return ("snapshot", f"{len(result or '')} chars", True, None, "page snapshot", None)
     if name == "screenshot":

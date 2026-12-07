@@ -74,6 +74,9 @@ GitHub Release 발행 또는 Actions `Release → Run workflow`).
 - 출력 경로는 **홈 기준 절대경로**(`~/ui-blackbox/...`). MCP 서버 cwd가 시스템 경로일 수 있어 상대경로 저장은 막힌다(`ensure_dirs` 홈 폴백).
 - recorder 래핑은 **MCP 등록 함수만** 감싼다(모듈 함수는 unwrapped) → `run_scenario` 내부 호출은 이중 기록 안 됨. 래퍼는 반환 어노테이션을 떼서 `Image` 스키마 오류를 피한다.
 - 브라우저 CDN(`cdn.playwright.dev`) 차단 환경: `CHROMIUM_EXECUTABLE`/사전설치 자동감지로 우회.
+- 요청 로그(`buffers.requests`)는 `navigate`/`interact` 시작 시 `mark_requests()`로 윈도우를 끊는다 —
+  `assert_request` 기본 scope가 이 마크 이후다(새 액션 도구를 추가하면 마크 여부를 결정할 것). 요청 URL/바디가
+  리포트에 닿는 곳은 반드시 `secrets.redact_url`/`redact_body` 경유(바디는 로그인 비밀번호를 담는다).
 - **stdout은 MCP JSON-RPC 파이프** — 서브프로세스/`print()`가 stdout에 쓰면 프로토콜이 깨진다(bootstrap 설치는 DEVNULL, 로깅은 stderr).
 - 세션 수명주기는 락 경유 — `get_session()`·`close_session()`은 모듈 락, `reset/switch_to_persistent/restart/close`는 `_op_lock`(공개 메서드가 락 획득, 본체는 `_impl` — 락 보유 중 공개 메서드 재호출 금지, `restart`는 `_close_impl` 사용). 락 순서는 `_SESSION_LOCK` → `_op_lock`.
 - `start()`는 런치 폴백 체인(channel → 존재하는 chromium 실행 파일 → 번들) — stale `CHROMIUM_EXECUTABLE`/미설치 channel이 런치를 영구 실패시키지 않는다. 실행 파일은 `BROWSER=chromium`일 때만 적용.

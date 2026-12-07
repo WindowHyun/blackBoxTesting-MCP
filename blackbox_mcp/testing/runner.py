@@ -31,6 +31,7 @@ from ..tools.interact import interact
 from ..tools.navigate import navigate
 from ..tools.mock import mock_route, unmock_route
 from ..tools.popup import expect_popup
+from ..tools.request import assert_request
 from ..tools.session import reset_session
 from ..tools.snapshot import snapshot
 from ..tools.state import load_state, save_state
@@ -134,7 +135,8 @@ async def _dispatch_resolved(step: dict) -> dict:
     # Clear errors for malformed steps (common with LLM-authored scenarios) —
     # better than a bare KeyError surfaced as a generic exception.
     _required = {"navigate": ["url"], "interact": ["selector"],
-                 "assert": ["kind", "target"], "assert_": ["kind", "target"]}
+                 "assert": ["kind", "target"], "assert_": ["kind", "target"],
+                 "assert_request": ["url_contains"]}
     missing = [k for k in _required.get(action, []) if k not in step]
     if missing:
         out.update(actual=f"missing required field(s): {', '.join(missing)}",
@@ -191,6 +193,24 @@ async def _dispatch_resolved(step: dict) -> dict:
         out["ai_reason"] = f"{step['kind']} {'held' if res.get('passed') else 'did not hold'}"
         if not res.get("passed"):
             out["ai_suggestion"] = f"expected {step['kind']} on '{step['target']}' — verify the target"
+
+    elif action == "assert_request":
+        res = await assert_request(
+            step["url_contains"], step.get("method"), step.get("status"),
+            step.get("body_contains"), step.get("count"), step.get("scope", "action"),
+            step.get("timeout_ms") or 0)
+        want = " ".join(str(x) for x in (step.get("method"), step["url_contains"]) if x)
+        # body_contains/URLs can carry resolved secrets: show the redacted forms
+        out.update(expected=secrets.redact_url(want), actual=res.get("actual"),
+                   passed=bool(res.get("passed")))
+        out["ai_reason"] = f"요청 {'발견' if res.get('passed') else '조건 불일치'}"
+        if not res.get("passed"):
+            seen = res.get("recent_requests") or []
+            tail = (" · 최근 요청: " + "; ".join(
+                f"{r['method']} {r['url']}" + (f"→{r['status']}" if "status" in r else "")
+                for r in seen[-3:])) if seen else " · 이 구간에 요청이 없습니다"
+            out["ai_suggestion"] = (res.get("hint") or
+                                    "url_contains/method/status 조건과 scope를 확인") + tail
 
     elif action == "snapshot":
         snap = await snapshot(step.get("mode", "a11y"), step.get("focus"), step.get("depth"))

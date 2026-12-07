@@ -43,6 +43,10 @@ _FIELDS: dict[str, tuple[str, dict[str, str]]] = {
     "assert_":         ("assert",      {"kind": "kind", "target": "target",
                                         "expected": "expected",
                                         "timeout_ms": "timeout_ms"}),
+    "assert_request":  ("assert_request", {
+        "url_contains": "url_contains", "method": "method", "status": "status",
+        "body_contains": "body_contains", "count": "count", "scope": "scope",
+        "timeout_ms": "timeout_ms"}),
     "wait":            ("wait",        {"ms": "ms", "selector": "selector",
                                         "timeout_ms": "timeout_ms"}),
     "switch_frame":    ("switch_frame", {"selector": "selector"}),
