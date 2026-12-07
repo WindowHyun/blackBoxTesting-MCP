@@ -438,6 +438,21 @@ maxlength·select 옵션·accept)과 구조(링크·표·모달·iframe)에서 �
   셀렉터가 0건 매칭 → `_suggest_selector`가 `css=#id`/`css=input[type=file]`로 대체
   (`generate_scenario`의 기존 결함도 함께 수정). date/time/color는 textbox로 매칭됨.
 
+### 5.4.2 대화 기록 → 시나리오 (`save_recorded_as_scenario`)
+대화형으로 돈 흐름을 CI 회귀용 시나리오로 승격한다. 도구 호출은 recorder가 `_LOG`(리포트용,
+`raw`는 마스킹됨)와 별개로 `_SCENARIO`에 **호출 인자에서 직접** 스텝을 만든다(`testing/export.py`)
+— 마스킹된 `raw`(`"***"`)로는 실행 가능한 스텝을 만들 수 없기 때문.
+- 이름 매핑: `interact.action`→`type`, `assert_`→`assert`, `expect_dialog.action`→`dialog_action`
+  (`export._FIELDS`; 스키마 `SPECS`와 일치해야 함). 기본값 인자는 생략. 변환 불가 도구
+  (`use_real_browser`, `dismiss_banners`)와 실패한 호출은 `skipped`로 사유와 함께 반환(조용히 버리지 않음).
+- **비밀은 파일에 닿지 않는다**: `${VAR}`는 그대로, 자격증명 필드(`interact`의 `sensitive` 판정 또는
+  필드명 힌트)에 입력한 리터럴은 `${PASSWORD}`/`${TOKEN}`/`${SECRET}`… 으로 치환. 서로 다른
+  리터럴은 salted sha256 키로 구분(`PASSWORD`, `PASSWORD_2`)해 평문·무염 해시를 메모리에도 두지 않는다.
+  반환값 `env_vars`가 실행 전에 설정할 변수 목록과 설정 여부를 알려준다.
+- `save_report`는 기록을 초기화하므로 **그 전에** 호출해야 한다(`_FINISH` 프롬프트가 안내).
+- 실측 메모: 불투명한 셀렉터(`#p`)는 이름 힌트가 없어 `${SECRET}`이 된다 — 의미 있는 이름을 원하면
+  `aria-label`/`name`이 드러나는 셀렉터를 쓰거나 저장 후 시나리오에서 변수명을 바꾼다.
+
 ### 5.5 라이브러리 (SL)
 | Tool | 시그니처 | 우선순위 |
 |---|---|---|

@@ -34,6 +34,7 @@ _TOOL_MODULES = (
     "scenario",
     "validate",
     "savereport",
+    "recorded",
     "generate",
     "analyze",
     "library",

@@ -231,7 +231,7 @@ Claude 입력창에 `/`를 치면 아래 명령이 뜬다. **ui-blackbox 도구�
 
 ---
 
-## 🧰 MCP Tools (32)
+## 🧰 MCP Tools (33)
 
 | 그룹 | Tool |
 |---|---|
@@ -239,7 +239,7 @@ Claude 입력창에 `/`를 치면 아래 명령이 뜬다. **ui-blackbox 도구�
 | 확장 | `wait` · `switch_frame` · `expect_dialog` · `reset_session` · `use_real_browser` · `dismiss_banners` · `status` |
 | 로그인 상태 | `save_state` · `load_state` · `list_states` — 한 번 로그인한 상태(쿠키+localStorage)를 저장해 headless/CI에서 재사용, 역할 전환 |
 | 네트워크 모킹 | `mock_route` · `unmock_route` — 불안정/미구현 API를 오프라인 응답으로 결정화 |
-| 시나리오·리포트 | `run_scenario`(`trace_on_failure` 포함) · `generate_scenario` · `save_report` |
+| 시나리오·리포트 | `run_scenario`(`trace_on_failure` 포함) · `generate_scenario` · `save_recorded_as_scenario`(방금 대화로 돌린 흐름을 재실행 가능한 시나리오로 저장 — 입력한 비밀번호 등은 `${PASSWORD}` 형태 placeholder로 치환, 평문 저장 안 함) · `save_report` |
 | 라이브러리 | `save_scenario` · `load_scenario` · `list_scenarios` · `validate_scenario`(실행 없이 스텝 점검 — 필드 오타·타입 오류·미설정 `${VAR}`) |
 
 > **모든 테스트 흐름은 리포트로 끝난다.** 임의 도구 호출(navigate/interact/assert…)은

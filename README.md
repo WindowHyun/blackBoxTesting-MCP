@@ -236,7 +236,7 @@ Example: `/ui-test` → `open example.com, click the login button, take a screen
 
 ---
 
-## 🧰 MCP Tools (32)
+## 🧰 MCP Tools (33)
 
 | Group | Tools |
 |---|---|
@@ -246,7 +246,7 @@ Example: `/ui-test` → `open example.com, click the login button, take a screen
 | Files | `interact(action="upload")` · `expect_download` — attachment upload, and download verified by name/extension/size |
 | Auth state | `save_state` · `load_state` · `list_states` — export login (cookies+localStorage) once, reuse headless/in CI, swap roles |
 | Network mock | `mock_route` · `unmock_route` — deterministic offline responses for flaky/unbuilt APIs |
-| Scenario & report | `run_scenario` (incl. `trace_on_failure`) · `generate_scenario` · `save_report` |
+| Scenario & report | `run_scenario` (incl. `trace_on_failure`) · `generate_scenario` · `save_recorded_as_scenario` (turn the chat flow you just ran into a re-runnable scenario — typed credentials become `${PASSWORD}`-style placeholders, never stored) · `save_report` |
 | **Analyze → cases** | `analyze_page` — read-only scan of form constraints (required/type/pattern/min·max/maxlength/select options), headings, links, tables, modals, iframes, load-time errors → returns **case seeds** (happy path · required · format · boundary · state · navigation · health) |
 | Library | `save_scenario` · `load_scenario` · `list_scenarios` · `validate_scenario` — lint steps (typo'd keys, wrong types, unset `${VAR}`) without running them |
 

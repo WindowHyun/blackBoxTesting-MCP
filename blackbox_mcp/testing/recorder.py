@@ -7,10 +7,11 @@ tool *functions* (not the wrapped MCP entrypoints), so it never double-records.
 """
 from __future__ import annotations
 
+import inspect
 import time
 from datetime import datetime
 
-from . import report, secrets
+from . import export, report, secrets
 
 # Tools whose calls become report steps. (snapshot/get_* are observational reads
 # and intentionally excluded so they don't add noise to the report.)
@@ -25,6 +26,11 @@ RECORDABLE = {
 _MAX_STEPS = 1000
 
 _LOG: list[dict] = []
+# Scenario-shaped twin of _LOG (see testing/export): one entry per recorded call,
+# {"n", "action", "passed", "step", "note"}. Kept apart from _LOG on purpose —
+# _LOG feeds the REPORT (masked ``raw``), this feeds a runnable scenario file
+# (placeholders, never plaintext secrets); the two have different invariants.
+_SCENARIO: list[dict] = []
 # Monotonic step counter — unlike len(_LOG)+1 it stays unique after the cap
 # trims old entries, so regression keys and screenshot names never collide.
 _COUNTER = 0
@@ -41,6 +47,8 @@ _STARTED_AT: datetime | None = None
 def reset() -> None:
     global _COUNTER, _RUN_ID, _STARTED_AT
     _LOG.clear()
+    _SCENARIO.clear()
+    export.reset()
     _COUNTER = 0
     _RUN_ID = None
     _STARTED_AT = None
@@ -49,8 +57,45 @@ def reset() -> None:
     secrets.clear_registry()
 
 
+def _bound_args(fn, args: tuple, kwargs: dict) -> dict:
+    """The arguments the caller actually passed, by parameter name (defaults
+    omitted). A ``**kw`` parameter is flattened so its keys are the names."""
+    sig = inspect.signature(fn)
+    bound = sig.bind_partial(*args, **kwargs)
+    out: dict = {}
+    for pname, value in bound.arguments.items():
+        if sig.parameters[pname].kind is inspect.Parameter.VAR_KEYWORD:
+            out.update(value)
+        elif sig.parameters[pname].kind is not inspect.Parameter.VAR_POSITIONAL:
+            out[pname] = value
+    return out
+
+
 def steps() -> list[dict]:
     return list(_LOG)
+
+
+def scenario_steps(include_failed: bool = False) -> tuple[list[dict], list[dict]]:
+    """The flow so far as runnable scenario steps → ``(steps, skipped)``.
+
+    Failed calls are left out by default: in an interactive flow a failed click
+    is usually a wrong guess that was immediately retried with a corrected
+    selector, and baking the guess into a regression test would make it fail
+    forever. ``skipped`` says what was left out and why — nothing is dropped
+    silently.
+    """
+    out: list[dict] = []
+    skipped: list[dict] = []
+    for rec in _SCENARIO:
+        if rec["step"] is None:
+            skipped.append({"step": rec["n"], "action": rec["action"],
+                            "reason": rec["note"]})
+        elif not rec["passed"] and not include_failed:
+            skipped.append({"step": rec["n"], "action": rec["action"],
+                            "reason": "실패한 호출 (include_failed=True로 포함 가능)"})
+        else:
+            out.append(dict(rec["step"]))
+    return out, skipped
 
 
 def _interpret(name: str, kwargs: dict, result, exc: Exception | None):
@@ -236,6 +281,20 @@ async def run_and_record(name: str, fn, args: tuple, kwargs: dict):
 
     if len(_LOG) > _MAX_STEPS:
         del _LOG[:-_MAX_STEPS]
+
+    # Scenario twin — built from the CALL (not the masked report record). Never
+    # allowed to break the tool call it observes.
+    try:
+        bound = _bound_args(fn, args, kwargs)
+        step, note = export.build_step(
+            name, bound,
+            sensitive=bool(isinstance(result, dict) and result.get("sensitive")))
+    except Exception as e:  # pragma: no cover - defensive
+        step, note = None, f"변환 실패: {type(e).__name__}"
+    _SCENARIO.append({"n": idx, "action": name, "passed": passed, "step": step,
+                      "note": note})
+    if len(_SCENARIO) > _MAX_STEPS:
+        del _SCENARIO[:-_MAX_STEPS]
 
     if exc is not None:
         raise exc

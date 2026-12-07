@@ -61,7 +61,10 @@ _MATRIX = (
 # Every test flow must end with a saved report.
 _FINISH = ("\n\n**마지막에 반드시 `save_report(report_format='all')`를 호출해 "
            "JSON/MD/HTML 리포트를 저장하고, 저장된 파일 경로를 알려줘.** "
-           "(run_scenario를 썼다면 그건 자체적으로 리포트를 저장하므로 생략 가능.)")
+           "(run_scenario를 썼다면 그건 자체적으로 리포트를 저장하므로 생략 가능.)\n"
+           "이 흐름을 다음에도 돌릴 만하면 **`save_report`보다 먼저** "
+           "`save_recorded_as_scenario(name)`로 시나리오로 저장할지 제안해(리포트를 저장하면 "
+           "기록이 초기화돼 변환할 수 없다). 저장하면 `run_scenario`나 CLI로 회귀 실행할 수 있다.")
 
 
 @prompt(name="ui-test", description="ui-blackbox 도구로 UI를 테스트하고 리포트를 남긴다")
