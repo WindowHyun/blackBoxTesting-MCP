@@ -1,0 +1,211 @@
+"""Accessibility audit — axe-core when available, a small heuristic otherwise.
+
+axe-core (Deque, MPL-2.0) is the de-facto rule engine (WCAG 2.x, ~100 rules:
+contrast, labels, names, ARIA validity, landmarks…). It is NOT bundled here: it
+comes from the optional extra ``pip install "ui-blackbox-mcp[a11y]"`` (the
+``axe-playwright-python`` wheel ships ``axe.min.js``) or from a file named by
+``AXE_JS`` (사내망: vendored copy). Without either, the old three-rule heuristic
+runs and the report says so — an absent engine must never read as "no problems".
+
+Findings (informational — they never fail a step)::
+
+    {type: <rule id>, tag: <element>, name: <help text>, impact, target,
+     nodes, help_url, page_url, source: "axe" | "heuristic"}
+
+``A11yCollector`` accumulates findings across the pages one flow visits
+(deduped by rule+target+page), used by both the scenario runner and the
+interactive recorder.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+from ..config import CONFIG
+from . import secrets
+
+_MAX_FINDINGS = 50
+_IMPACT_ORDER = {"critical": 0, "serious": 1, "moderate": 2, "minor": 3, None: 4}
+_TAG_RE = re.compile(r"<\s*([a-zA-Z][a-zA-Z0-9-]*)")
+_VERSION_RE = re.compile(r"axe v(\d+\.\d+\.\d+)")
+
+_script_cache: dict[str, str | None] = {}
+
+
+def axe_path() -> Path | None:
+    """The axe.min.js to inject: ``AXE_JS`` first, then the optional extra."""
+    if CONFIG.axe_js:
+        p = Path(CONFIG.axe_js).expanduser()
+        return p if p.is_file() else None
+    try:
+        import axe_playwright_python
+    except ImportError:
+        return None
+    p = Path(axe_playwright_python.__file__).parent / "axe.min.js"
+    return p if p.is_file() else None
+
+
+def axe_script() -> str | None:
+    path = axe_path()
+    if path is None:
+        return None
+    key = str(path)
+    if key not in _script_cache:
+        try:
+            _script_cache[key] = path.read_text(encoding="utf-8")
+        except OSError:
+            _script_cache[key] = None
+    return _script_cache[key]
+
+
+def engine_name() -> str:
+    """``"axe-core 4.14.1"`` or ``"heuristic"`` (what an audit would use now)."""
+    script = axe_script()
+    if script is None:
+        return "heuristic"
+    m = _VERSION_RE.search(script[:300])
+    return f"axe-core {m.group(1)}" if m else "axe-core"
+
+
+_HEURISTIC_JS = """
+() => {
+  const out = [];
+  document.querySelectorAll('img:not([alt])').forEach(e =>
+    out.push({type: 'img-missing-alt', tag: 'img', info: (e.getAttribute('src')||'').slice(-40)}));
+  document.querySelectorAll('button, a[href]').forEach(e => {
+    const name = (e.getAttribute('aria-label') || e.textContent || '').trim();
+    if (!name) out.push({type: 'no-accessible-name', tag: e.tagName.toLowerCase()});
+  });
+  document.querySelectorAll('input:not([type=hidden]), select, textarea').forEach(e => {
+    const hasLabel = e.id && document.querySelector('label[for="' + e.id + '"]');
+    const aria = e.getAttribute('aria-label') || e.getAttribute('placeholder');
+    if (!hasLabel && !aria)
+      out.push({type: 'control-missing-label', tag: e.tagName.toLowerCase(), name: e.name || null});
+  });
+  return out.slice(0, 50);
+}
+"""
+
+_AXE_RUN_JS = """
+([ctx, opts]) => axe.run(ctx || document, opts).then(r => ({
+  violations: r.violations.map(v => ({
+    id: v.id, impact: v.impact, help: v.help, helpUrl: v.helpUrl,
+    nodes: v.nodes.map(n => ({target: n.target, html: (n.html || '').slice(0, 80)}))
+  }))
+}))
+"""
+
+
+def _normalise_axe(violations: list[dict], page_url: str) -> list[dict]:
+    out = []
+    for v in violations:
+        nodes = v.get("nodes") or []
+        first = nodes[0] if nodes else {}
+        target = first.get("target")
+        if isinstance(target, list):                 # axe nests shadow/iframe hops
+            target = " ".join(str(t) if not isinstance(t, list) else " ".join(map(str, t))
+                              for t in target)
+        m = _TAG_RE.match(first.get("html") or "")
+        out.append({
+            "type": v.get("id"),
+            "tag": (m.group(1).lower() if m else None),
+            "name": secrets.scrub(v.get("help") or ""),
+            "impact": v.get("impact"),
+            "target": secrets.scrub(target) if target else None,
+            "nodes": len(nodes),
+            "help_url": v.get("helpUrl"),
+            "page_url": secrets.redact_url(page_url),
+            "source": "axe",
+        })
+    return out
+
+
+async def audit(page, *, tags: tuple[str, ...] | list[str] | None = None,
+                selector: str | None = None) -> tuple[list[dict], str]:
+    """Audit ``page`` → ``(findings, engine)``. Never raises: an engine failure
+    (CSP-hostile page, navigation mid-run) falls back to the heuristic and, if
+    that fails too, returns ``([], engine)``."""
+    try:
+        url = page.url or ""
+    except Exception:
+        url = ""
+    if not url:
+        return [], engine_name()
+    if url.startswith("about:"):
+        # about:blank with an empty body is "nothing loaded" (a failed/not-yet-done
+        # navigation), and axe would flag the missing <title>/lang of a page that
+        # does not exist. A page filled via set_content is real content.
+        try:
+            if await page.evaluate("!document.body || document.body.childElementCount === 0"):
+                return [], engine_name()
+        except Exception:
+            return [], engine_name()
+
+    script = axe_script()
+    if script is not None:
+        try:
+            await page.evaluate(script)
+            opts: dict[str, Any] = {"resultTypes": ["violations"]}
+            use = list(tags) if tags else list(CONFIG.a11y_tags)
+            if use:
+                opts["runOnly"] = {"type": "tag", "values": use}
+            res = await page.evaluate(_AXE_RUN_JS, [selector, opts])
+            found = _normalise_axe(res.get("violations") or [], url)
+            found.sort(key=lambda f: (_IMPACT_ORDER.get(f["impact"], 4), f["type"] or ""))
+            return found[:_MAX_FINDINGS], engine_name()
+        except Exception:
+            pass                           # fall through to the heuristic
+    try:
+        raw = await page.evaluate(_HEURISTIC_JS)
+    except Exception:
+        return [], "heuristic"
+    for f in raw:
+        f["source"] = "heuristic"
+        f["page_url"] = secrets.redact_url(url)
+    return raw[:_MAX_FINDINGS], "heuristic"
+
+
+class A11yCollector:
+    """Findings accumulated over one flow, optionally auditing every page the
+    flow lands on (URL change) instead of only the final state."""
+
+    def __init__(self, each_page: bool | None = None) -> None:
+        self.each_page = CONFIG.a11y_each_page if each_page is None else each_page
+        self.engine = ""          # set by the first audit (avoids file I/O at import)
+        self._seen: dict[tuple, dict] = {}
+        self._last_url: str | None = None
+
+    def reset(self) -> None:
+        self._seen.clear()
+        self._last_url = None
+        self.engine = ""
+
+    def _merge(self, findings: list[dict]) -> None:
+        for f in findings:
+            key = (f.get("type"), f.get("target") or f.get("info") or f.get("name"),
+                   f.get("page_url"))
+            self._seen.setdefault(key, f)
+
+    async def after_step(self, page) -> None:
+        """Audit when the URL changed since the last audit (cheap no-op otherwise)."""
+        if not self.each_page:
+            return
+        try:
+            url = page.url
+        except Exception:
+            return
+        if url == self._last_url or url.startswith("about:"):
+            return
+        self._last_url = url
+        found, self.engine = await audit(page)
+        self._merge(found)
+
+    async def finish(self, page) -> list[dict]:
+        """Final-state audit + everything collected on the way, worst first."""
+        found, self.engine = await audit(page)
+        self._merge(found)
+        out = sorted(self._seen.values(),
+                     key=lambda f: (_IMPACT_ORDER.get(f.get("impact"), 4),
+                                    str(f.get("type"))))
+        return out[:_MAX_FINDINGS]

@@ -44,6 +44,8 @@ _MATRIX = (
     "`load_state`로 전환하며 같은 흐름 반복\n"
     "- 요소가 늦게 나타남/타이밍 이슈 → `wait(selector=...)`(고정 ms 지연보다 우선), "
     "또는 `assert_`의 `timeout_ms=3000`(통과할 때까지 재확인 — 토스트·로딩 사라짐 검증에 적합)\n"
+    "- 접근성(대비·라벨·대체텍스트·ARIA) 확인 → `check_accessibility`(WCAG 2.x, 현재 페이지; "
+    "결과의 engine이 heuristic이면 간이 점검이라 '0건'이 안전을 뜻하지 않는다)\n"
     "- 모바일/반응형 확인 → `set_viewport`(width+height 리사이즈, 또는 device='iPhone 13' 등 "
     "기기 에뮬레이션 — device는 컨텍스트를 재생성하므로 **navigate 전에** 호출, 끝나면 reset=True)\n"
     "- 폼 제출/버튼이 서버를 제대로 호출했는지 → `assert_request`(메서드·상태·바디, "

@@ -29,6 +29,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# WCAG rule engine for check_accessibility / the report's accessibility section.
+# axe-core (MPL-2.0) is not vendored in this package: the wheel below carries it.
+# Without it a 3-rule heuristic runs and the report says so.
+a11y = ["axe-playwright-python>=0.1.4"]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
@@ -36,6 +40,7 @@ dev = [
     # <2: mypy is a BLOCKING CI gate — cap the major so a future mypy release
     # can't fail CI on an unrelated PR.
     "mypy>=1.11,<2",
+    "axe-playwright-python>=0.1.4",   # exercised by tests/test_a11y.py
 ]
 
 [project.scripts]

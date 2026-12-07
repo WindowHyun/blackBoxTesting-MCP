@@ -236,11 +236,11 @@ Example: `/ui-test` → `open example.com, click the login button, take a screen
 
 ---
 
-## 🧰 MCP Tools (36)
+## 🧰 MCP Tools (37)
 
 | Group | Tools |
 |---|---|
-| Core | `navigate` · `snapshot` (a11y/dom) · `screenshot` · `interact` · `assert_` (text/URL/count **+ value · enabled · checked · attribute · hidden**, `timeout_ms` auto-retry) · `get_console_logs` · `get_network_errors` · **`assert_request`** (verify the page *sent* `POST /api/orders` with the right body/status — or sent nothing) · `get_requests` (full request log, credentials masked) · **`set_viewport`** (resize, or emulate `iPhone 13`/`Pixel 7`/… with touch + mobile UA; login cookies survive) |
+| Core | `navigate` · `snapshot` (a11y/dom) · `screenshot` · `interact` · `assert_` (text/URL/count **+ value · enabled · checked · attribute · hidden**, `timeout_ms` auto-retry) · `get_console_logs` · `get_network_errors` · **`assert_request`** (verify the page *sent* `POST /api/orders` with the right body/status — or sent nothing) · `get_requests` (full request log, credentials masked) · **`check_accessibility`** (WCAG 2.x audit of the current page via axe-core — contrast, labels, names, ARIA; `pip install "ui-blackbox-mcp[a11y]"`) · **`set_viewport`** (resize, or emulate `iPhone 13`/`Pixel 7`/… with touch + mobile UA; login cookies survive) |
 | Extended | `wait` · `switch_frame` · `expect_dialog` · `get_dialogs` · `reset_session` · `use_real_browser` · `dismiss_banners` · `status` |
 | Popups & tabs | `expect_popup` · `list_tabs` · `switch_tab` — deterministic popup handling and a way back to the opener |
 | Files | `interact(action="upload")` · `expect_download` — attachment upload, and download verified by name/extension/size |
@@ -285,6 +285,7 @@ ui-blackbox run smoke_login                     # library scenario → exit 0/1
 ui-blackbox run ./steps.json --format all       # a steps .json file
 ui-blackbox run a b c --junit results.xml       # suite + JUnit for CI
 ui-blackbox run a b c --parallel 3 --junit r.xml  # one isolated subprocess each, ONE merged JUnit
+ui-blackbox run smoke --a11y-each-page           # accessibility audit on every page the run lands on
 ui-blackbox run --all --tag smoke               # whole library, only scenarios with a 'smoke'-tagged step
 ui-blackbox run --all --priority high           # …or a priority (repeat a flag = any of)
 ui-blackbox list --tag 'JIRA-*'                 # preview what a filter selects (globs ok)
@@ -367,6 +368,7 @@ Details in `.env.example`.
 |---|---|
 | `PROXY_SERVER` | Proxy for **browser traffic**, e.g. `http://proxy.corp:8080`. Falls back to `HTTPS_PROXY`/`HTTP_PROXY`. Chromium ignores the OS/env proxy on some platforms and never picks up its credentials, so set this explicitly. |
 | `PROXY_USERNAME` / `PROXY_PASSWORD` | Authenticating proxy. Without them the browser raises a native auth dialog no automation can answer. |
+| `A11Y_EACH_PAGE` / `A11Y_TAGS` / `AXE_JS` | Accessibility audit: audit **every page** the flow lands on (default: final page only) · axe rule tags (default `wcag2a,wcag2aa,wcag21a,wcag21aa`; add `best-practice`) · path to a vendored `axe.min.js` for closed networks. Needs the `[a11y]` extra or `AXE_JS`; without an engine a 3-rule heuristic runs and the report says so. |
 | `PROXY_BYPASS` | Comma list of hosts to reach directly (falls back to `NO_PROXY`). |
 | `HTTP_USERNAME` / `HTTP_PASSWORD` | HTTP Basic/Digest auth, common on internal staging. |
 | `AUTH_SERVER_ALLOWLIST` | Hosts Chromium may auto-negotiate **NTLM/Kerberos SSO** with, e.g. `*.corp.example.com`. |

@@ -38,7 +38,7 @@ from ..tools.state import load_state, save_state
 from ..tools.tabs import switch_tab
 from ..tools.viewport import set_viewport
 from ..tools.wait import wait
-from . import report, schema, secrets
+from . import a11y, report, schema, secrets
 
 
 def empty_result(name: str) -> dict[str, Any]:
@@ -364,9 +364,14 @@ async def run(
     screenshot_each: bool = False,
     trace_on_failure: bool = False,
     fail_on_js_error: bool = False,
+    a11y_each_page: bool | None = None,
 ) -> dict[str, Any]:
-    """Execute steps and return a structured result (DESIGN §6.1)."""
+    """Execute steps and return a structured result (DESIGN §6.1).
+
+    ``a11y_each_page``: audit every page the run lands on (URL change), not only
+    the final one; None → the ``A11Y_EACH_PAGE`` setting."""
     session = await get_session()
+    collector = a11y.A11yCollector(a11y_each_page)
     t0 = time.monotonic()
     result = empty_result(name)
     result["description"] = description
@@ -492,6 +497,11 @@ async def run(
             "ai_suggestion": fields.get("ai_suggestion"),
         }))
 
+        try:
+            await collector.after_step(session.page)    # per-page a11y (opt-in)
+        except Exception:
+            pass                                        # never let an audit fail a step
+
         if not passed and not continue_on_fail:
             # The un-run remainder must not silently vanish from the report —
             # "3 of 6 steps" reads as a 3-step scenario to a PM/planner.
@@ -505,32 +515,16 @@ async def run(
         result["trace"] = await _stop_tracing(
             session, failed=result["summary"]["failed"] > 0, run_tag=run_tag)
 
-    result["a11y_findings"] = await _a11y_audit(session)   # SM-09
+    try:
+        result["a11y_findings"] = await collector.finish(session.page)   # SM-09
+    except Exception:
+        result["a11y_findings"] = []
+    result["a11y_engine"] = collector.engine
     report.compute_regression(result)                      # SM-07
     # Records are already scrubbed at append time, so the run's resolved secrets
     # can be dropped now — bounds growth and stops cross-scenario over-scrub (L1).
     secrets.clear_registry()
     return result
-
-
-_A11Y_JS = """
-() => {
-  const out = [];
-  document.querySelectorAll('img:not([alt])').forEach(e =>
-    out.push({type: 'img-missing-alt', tag: 'img', info: (e.getAttribute('src')||'').slice(-40)}));
-  document.querySelectorAll('button, a[href]').forEach(e => {
-    const name = (e.getAttribute('aria-label') || e.textContent || '').trim();
-    if (!name) out.push({type: 'no-accessible-name', tag: e.tagName.toLowerCase()});
-  });
-  document.querySelectorAll('input:not([type=hidden]), select, textarea').forEach(e => {
-    const hasLabel = e.id && document.querySelector('label[for="' + e.id + '"]');
-    const aria = e.getAttribute('aria-label') || e.getAttribute('placeholder');
-    if (!hasLabel && !aria)
-      out.push({type: 'control-missing-label', tag: e.tagName.toLowerCase(), name: e.name || null});
-  });
-  return out.slice(0, 50);
-}
-"""
 
 
 async def _stop_tracing(session, *, failed: bool, run_tag: str) -> str | None:
@@ -552,11 +546,10 @@ async def _stop_tracing(session, *, failed: bool, run_tag: str) -> str | None:
 
 
 async def _a11y_audit(session) -> list[dict]:
-    """SM-09: cheap accessibility findings as a by-product of the page state."""
-    try:
-        return await session.page.evaluate(_A11Y_JS)
-    except Exception:
-        return []
+    """SM-09: accessibility findings of the page the run ended on (axe-core when
+    installed, heuristic otherwise — see testing/a11y)."""
+    findings, _engine = await a11y.audit(session.page)
+    return findings
 
 
 def _meta(session) -> dict[str, Any]:

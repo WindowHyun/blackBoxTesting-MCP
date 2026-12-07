@@ -11,7 +11,7 @@ import inspect
 import time
 from datetime import datetime
 
-from . import export, report, secrets
+from . import a11y, export, report, secrets
 from .secrets import redact_url
 
 # Tools whose calls become report steps. (snapshot/get_* are observational reads
@@ -43,6 +43,15 @@ _RUN_ID: str | None = None
 # saved, and with no duration at all — the header read "· 0 ms ·" on every
 # ad-hoc report even though each step's duration was recorded.
 _STARTED_AT: datetime | None = None
+# Per-flow accessibility findings (A11Y_EACH_PAGE audits each page the flow lands
+# on; save_report adds the final-state audit via a11y_findings()).
+_A11Y = a11y.A11yCollector()
+
+
+async def a11y_findings(session) -> tuple[list[dict], str]:
+    """``(findings, engine)`` for the flow so far — what save_report attaches."""
+    findings = await _A11Y.finish(session.page)
+    return findings, _A11Y.engine
 
 
 def reset() -> None:
@@ -53,6 +62,7 @@ def reset() -> None:
     _COUNTER = 0
     _RUN_ID = None
     _STARTED_AT = None
+    _A11Y.reset()
     # A flow boundary is also the scrub-registry boundary: values re-register
     # on the next resolve(), so this only bounds growth/cross-flow bleed.
     secrets.clear_registry()
@@ -245,6 +255,11 @@ async def run_and_record(name: str, fn, args: tuple, kwargs: dict):
         exc = e
 
     duration_ms = int((time.monotonic() - t0) * 1000)
+    if session is not None and _A11Y.each_page and exc is None:
+        try:
+            await _A11Y.after_step(session.page)
+        except Exception:
+            pass
     expected, actual, passed, resolved_by, reason, suggestion = _interpret(
         name, kwargs, result, exc)
 

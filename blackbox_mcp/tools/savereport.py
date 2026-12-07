@@ -27,7 +27,7 @@ async def save_report(name: str = "session", description: str = "",
     try:
         session = await get_session()
         result["meta"] = {**runner._meta(session), **flow_meta}
-        result["a11y_findings"] = await runner._a11y_audit(session)
+        result["a11y_findings"], result["a11y_engine"] = await recorder.a11y_findings(session)
     except Exception:
         result["meta"] = dict(flow_meta)
         result["a11y_findings"] = []

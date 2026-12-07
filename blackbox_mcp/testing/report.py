@@ -376,9 +376,14 @@ def _render_markdown(result: dict) -> str:
 
     a11y = result.get("a11y_findings") or []
     if a11y:
+        engine = result.get("a11y_engine")
         lines += ["", f"## 접근성 발견 ({len(a11y)})"]
+        if engine:
+            lines.append(f"_엔진: {engine}_" + (
+                " — ⚠ axe-core 미설치(간이 점검, 대비·ARIA 등은 미검사). "
+                "`pip install \"ui-blackbox-mcp[a11y]\"`" if engine == "heuristic" else ""))
         for f in a11y[:20]:
-            lines.append(f"- `{f.get('type')}` <{f.get('tag')}> {f.get('name') or f.get('info') or ''}")
+            lines.append(_a11y_line(f))
     val = result.get("validation") or {}
     if val.get("issues"):
         lines += ["", f"## 시나리오 스키마 점검 (오류 {val.get('errors', 0)} · "
@@ -985,17 +990,40 @@ def _regression_html(result: dict) -> str:
            f'<div class="pbody">{"".join(rows)}</div></section>')
 
 
+def _a11y_line(f: dict) -> str:
+    """One finding as a Markdown bullet (axe findings carry impact/target/nodes;
+    heuristic ones only type/tag/name — both render)."""
+    impact = f"**{f['impact']}** " if f.get("impact") else ""
+    where = f" — `{f['target']}`" if f.get("target") else ""
+    more = f" ×{f['nodes']}" if (f.get("nodes") or 0) > 1 else ""
+    page = f" ({f['page_url']})" if f.get("page_url") and f.get("source") == "axe" else ""
+    return (f"- {impact}`{f.get('type')}` <{f.get('tag')}> "
+            f"{f.get('name') or f.get('info') or ''}{where}{more}{page}")
+
+
 def _a11y_html(result: dict) -> str:
     a11y = result.get("a11y_findings") or []
     if not a11y:
         return ""
-    items = "".join(
-        f'<div class="a11yrow"><code>{html.escape(str(f.get("type")))}</code>'
-        f'<span class="a11ytag">&lt;{html.escape(str(f.get("tag")))}&gt;</span>'
-        f'<span class="a11yname">{html.escape(str(f.get("name") or f.get("info") or ""))}'
-        f'</span></div>' for f in a11y[:30])
+
+    def row(f: dict) -> str:
+        impact = (f'<span class="a11ytag">[{html.escape(str(f["impact"]))}]</span>'
+                  if f.get("impact") else "")
+        target = (f' <span class="a11ytag">{html.escape(str(f["target"]))}'
+                  f'{" ×" + str(f["nodes"]) if (f.get("nodes") or 0) > 1 else ""}</span>'
+                  if f.get("target") else "")
+        return (f'<div class="a11yrow">{impact}<code>{html.escape(str(f.get("type")))}</code>'
+                f'<span class="a11ytag">&lt;{html.escape(str(f.get("tag")))}&gt;</span>'
+                f'<span class="a11yname">{html.escape(str(f.get("name") or f.get("info") or ""))}'
+                f'{target}</span></div>')
+
+    engine = result.get("a11y_engine")
+    note = f" · {html.escape(str(engine))}" if engine else ""
+    if engine == "heuristic":
+        note += " (axe-core 미설치 — 간이 점검)"
+    items = "".join(row(f) for f in a11y[:30])
     return (f'<section class="panel"><div class="phead"><h2>접근성 발견</h2>'
-           f'<span class="pnote">{len(a11y)}건</span></div>'
+           f'<span class="pnote">{len(a11y)}건{note}</span></div>'
            f'<div class="pbody">{items}</div></section>')
 
 

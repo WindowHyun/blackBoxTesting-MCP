@@ -231,11 +231,11 @@ Claude 입력창에 `/`를 치면 아래 명령이 뜬다. **ui-blackbox 도구�
 
 ---
 
-## 🧰 MCP Tools (36)
+## 🧰 MCP Tools (37)
 
 | 그룹 | Tool |
 |---|---|
-| 코어 | `navigate` · `snapshot`(a11y/dom) · `screenshot` · `interact` · `assert_`(텍스트/URL/개수 **+ 입력값·활성·체크·속성·숨김**, `timeout_ms`로 통과까지 자동 재시도) · `get_console_logs` · `get_network_errors` · **`assert_request`**(페이지가 `POST /api/orders`를 올바른 바디·상태로 *보냈는지*, 혹은 아무것도 안 보냈는지 검증) · `get_requests`(성공 포함 전체 요청 로그, 자격증명 마스킹) · **`set_viewport`**(크기 변경 또는 `iPhone 13`/`Pixel 7` 등 기기 에뮬레이션 — 터치·모바일 UA, 로그인 쿠키 유지) |
+| 코어 | `navigate` · `snapshot`(a11y/dom) · `screenshot` · `interact` · `assert_`(텍스트/URL/개수 **+ 입력값·활성·체크·속성·숨김**, `timeout_ms`로 통과까지 자동 재시도) · `get_console_logs` · `get_network_errors` · **`assert_request`**(페이지가 `POST /api/orders`를 올바른 바디·상태로 *보냈는지*, 혹은 아무것도 안 보냈는지 검증) · `get_requests`(성공 포함 전체 요청 로그, 자격증명 마스킹) · **`check_accessibility`**(현재 페이지 WCAG 2.x 점검 — axe-core: 대비·라벨·이름·ARIA, `pip install "ui-blackbox-mcp[a11y]"`) · **`set_viewport`**(크기 변경 또는 `iPhone 13`/`Pixel 7` 등 기기 에뮬레이션 — 터치·모바일 UA, 로그인 쿠키 유지) |
 | 확장 | `wait` · `switch_frame` · `expect_dialog` · `reset_session` · `use_real_browser` · `dismiss_banners` · `status` |
 | 로그인 상태 | `save_state` · `load_state` · `list_states` — 한 번 로그인한 상태(쿠키+localStorage)를 저장해 headless/CI에서 재사용, 역할 전환 |
 | 네트워크 모킹 | `mock_route` · `unmock_route` — 불안정/미구현 API를 오프라인 응답으로 결정화 |
@@ -260,6 +260,7 @@ ui-blackbox run smoke_login                     # 라이브러리 시나리오 �
 ui-blackbox run ./steps.json --format all       # 스텝 .json 파일
 ui-blackbox run a b c --junit results.xml       # 스위트 + CI용 JUnit
 ui-blackbox run a b c --parallel 3 --junit r.xml  # 시나리오당 격리 서브프로세스, JUnit은 하나로 병합
+ui-blackbox run smoke --a11y-each-page           # 시나리오가 닿는 모든 페이지에서 접근성 점검
 ui-blackbox run --all --tag smoke               # 라이브러리 전체 중 'smoke' 태그 스텝이 있는 시나리오만
 ui-blackbox run --all --priority high           # …또는 우선순위(플래그 반복 = 하나라도 일치)
 ui-blackbox list --tag 'JIRA-*'                 # 필터가 고르는 시나리오 미리보기(글롭 가능)
@@ -326,7 +327,10 @@ blackbox_mcp/
 `SCENARIO_DIR`(~/ui-blackbox/scenarios) · `SELECTOR_TIMEOUT_MS`(2000) ·
 `DEFAULT_WAIT_UNTIL`(networkidle) · `NAV_TIMEOUT_MS`(30000) ·
 `IGNORE_HTTPS_ERRORS`(false) · `REPORT_RETENTION`(최근 N개 실행 유지, 기본 100,
-0=무제한). 자세히는 `.env.example`.
+0=무제한) · `A11Y_EACH_PAGE`(닿는 모든 페이지 접근성 점검, 기본은 마지막 페이지만) ·
+`A11Y_TAGS`(axe 규칙 태그, 기본 `wcag2a,wcag2aa,wcag21a,wcag21aa`) · `AXE_JS`(폐쇄망용 axe.min.js 경로).
+접근성 엔진(axe-core)은 `pip install "ui-blackbox-mcp[a11y]"` 또는 `AXE_JS`가 있어야 하며, 없으면
+3규칙 간이 점검만 돌고 리포트에 그렇게 표기한다. 자세히는 `.env.example`.
 
 > **실 배포 사이트 테스트 팁**: ① 광고/폴링 많은 사이트는 `networkidle`이 안 끝나
 > 느릴 수 있다 — navigate는 타임아웃 시 **현재 상태로 진행**(`settled:false` 반환)하지만,

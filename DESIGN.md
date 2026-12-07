@@ -419,7 +419,7 @@ SM-01~04와 함께(또는 직후) 구현한다.
 | **SM-06** | **스텝 캡처 + 셀렉터 투명성 + 에러 귀속** | 스텝마다 캡처(통과/실패 모두), D2 체인 중 **실제 매칭된 셀렉터 전략**(`resolved_by`) 기록, 콘솔/네트워크 에러를 전역이 아닌 **스텝 구간에 귀속**. | SHOULD |
 | **SM-07** | **회귀 비교(이전 실행 대비)** | 같은 시나리오의 직전 실행 결과와 diff("어제 통과 → 오늘 실패"). 시나리오 라이브러리의 최종 실행 메타와 연동. | COULD |
 | **SM-08** | **환경 메타 + 심각도 분류** | OS·Python·**Playwright/브라우저 버전**·뷰포트·타임스탬프 헤더. 실패를 assertion/JS에러/네트워크/타임아웃으로 분류·색상. | SHOULD |
-| **SM-09** | **a11y 발견사항** | `aria_snapshot` 부산물로 role/label 누락 등 접근성 이슈를 부수 리포트. | COULD |
+| **SM-09** | **a11y 발견사항** | 접근성 이슈를 부수 리포트. **2026-12: axe-core(WCAG 2.x) 엔진으로 교체** — 선택 extra `[a11y]`/`AXE_JS`, 없으면 3규칙 간이 점검으로 폴백(리포트에 명시). `A11Y_EACH_PAGE`로 URL이 바뀔 때마다 점검, `check_accessibility` 도구로 대화형 점검. 상세 §5.4.3. | COULD |
 
 > 범위 관리: SM-05~09는 PRD v0.6 이후 추가되는 **신규 항목**이다. SM-02/03/04는
 > 기존 PRD 범위. 구현은 Phase 3에서 우선순위(SM-05·06·08 → 07·09)대로 진행.
@@ -489,6 +489,26 @@ maxlength·select 옵션·accept)과 구조(링크·표·모달·iframe)에서 �
 - `save_report`는 기록을 초기화하므로 **그 전에** 호출해야 한다(`_FINISH` 프롬프트가 안내).
 - 실측 메모: 불투명한 셀렉터(`#p`)는 이름 힌트가 없어 `${SECRET}`이 된다 — 의미 있는 이름을 원하면
   `aria-label`/`name`이 드러나는 셀렉터를 쓰거나 저장 후 시나리오에서 변수명을 바꾼다.
+
+### 5.4.3 접근성 감사 (axe-core)
+`testing/a11y.py`가 단일 구현이다(러너·recorder·`check_accessibility`·`doctor` 공용).
+- **엔진:** axe-core(Deque, MPL-2.0)를 **번들하지 않는다** — 선택 extra
+  `ui-blackbox-mcp[a11y]`(`axe-playwright-python` 휠이 `axe.min.js` 동봉) 또는 `AXE_JS=<경로>`(폐쇄망:
+  사내 반입본). 명시한 `AXE_JS`가 없는 파일이면 extra로 **조용히 대체하지 않고** 엔진 없음으로 취급.
+  엔진이 없거나 실행이 실패(CSP·이동 중 페이지)하면 기존 3규칙 휴리스틱으로 폴백하고 결과의
+  `a11y_engine="heuristic"`/각 finding의 `source`로 알린다 — "발견 0건"이 "문제 없음"으로 오해되지
+  않게 리포트(MD/HTML)와 도구 응답에 경고를 단다.
+- **규칙 세트:** 기본 `wcag2a,wcag2aa,wcag21a,wcag21aa`(`A11Y_TAGS`/도구 `tags`로 변경).
+  `best-practice`는 기본 제외 — 랜드마크·제목 순서 등 의견성 규칙이 실제 결함을 묻는다.
+- **실행:** 페이지에 `axe.min.js`를 `page.evaluate`로 주입 후 `axe.run(selector||document,
+  {resultTypes:["violations"], runOnly})`. 페이지 이동마다 `window.axe`가 사라지므로 감사 때마다 재주입.
+  실측(Chromium, axe 4.14.1): 6개 위반 페이지에서 주입+실행 ≈ 0.2s. 결과는 영향도(critical→minor)
+  순 정렬, 50건 캡, `html` 스니펫은 저장하지 않고(크기·페이지 유래 콘텐츠) 규칙 id·대상 셀렉터·노드 수·
+  helpUrl만 남긴다. `about:blank`에 본문이 없으면(미로딩) 감사하지 않는다.
+- **페이지 이동마다:** `A11yCollector`가 매 스텝 뒤 URL 변화를 보고(클릭으로 이동한 페이지 포함) 감사,
+  (규칙·대상·page_url)로 중복 제거, 마지막에 최종 상태 감사를 합친다. 기본은 꺼짐(`A11Y_EACH_PAGE`,
+  러너 `a11y_each_page`, CLI `--a11y-each-page`) — 페이지당 비용이 있고, 켜지 않으면 마지막 페이지만 본다.
+- 발견은 정보용 — 스텝 판정/exit code에 영향 없다. `page_url`은 `redact_url`을 거친다.
 
 ### 5.5 라이브러리 (SL)
 | Tool | 시그니처 | 우선순위 |
@@ -571,7 +591,8 @@ maxlength·select 옵션·accept)과 구조(링크·표·모달·iframe)에서 �
       "ai_suggestion": null              // SM-05: 실패 시 가설/수정 제안
     }
   ],
-  "a11y_findings": [],                   // SM-09: role/label 누락 등
+  "a11y_findings": [],                   // SM-09: {type(규칙 id), tag, name(help), impact, target, nodes, help_url, page_url, source:"axe"|"heuristic"}
+  "a11y_engine": "axe-core 4.14.1",      // 또는 "heuristic" — 어떤 엔진이 돌았는지(0건의 의미가 다름)
   "validation": {                        // 시나리오 스키마 점검(§5.4) — 이슈가 있을 때만 존재
     "errors": 0, "warnings": 1,          // 실행 판정에는 영향 없음(정보용)
     "issues": [{ "step": 1, "action": "navigate", "level": "warning",

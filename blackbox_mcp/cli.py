@@ -78,7 +78,8 @@ async def _run_all(items: list[tuple[str, list[dict]]], args) -> list[dict]:
                                        continue_on_fail=args.continue_on_fail,
                                        screenshot_each=args.screenshot_each,
                                        trace_on_failure=args.trace_on_failure,
-                                       fail_on_js_error=args.fail_on_js_error)
+                                       fail_on_js_error=args.fail_on_js_error,
+                                       a11y_each_page=args.a11y_each_page or None)
                 _print_issues((res.get("validation") or {}).get("issues") or [])
                 if res.get("trace"):
                     print(f"  trace: {res['trace']}  (playwright show-trace로 열기)")
@@ -346,6 +347,8 @@ def _run_parallel(refs: list[str], args) -> int:
                     cmd.append("--trace-on-failure")
                 if args.fail_on_js_error:
                     cmd.append("--fail-on-js-error")
+                if args.a11y_each_page:
+                    cmd.append("--a11y-each-page")
                 if args.strict:
                     cmd.append("--strict")
                 proc = await asyncio.create_subprocess_exec(*cmd, env=child_env)
@@ -494,6 +497,10 @@ def _cmd_doctor(args) -> int:  # noqa: ARG001
         ok = False
         print(f"  report_dir: ✗ {exc}")
     print(f"  scenario_dir: {CONFIG.scenario_dir}")
+    from .testing import a11y
+    eng = a11y.engine_name()
+    print(f"  a11y: {eng}" + ("" if eng != "heuristic" else
+          '  (axe-core 없음 — 간이 점검만. pip install "ui-blackbox-mcp[a11y]")'))
     print(f"  headless={CONFIG.headless} channel={CONFIG.browser_channel or '-'} "
           f"cdp={CONFIG.cdp_url or '-'} stealth={CONFIG.stealth}")
 
@@ -584,6 +591,9 @@ def main(argv: list[str] | None = None) -> int:
     run_p.add_argument("--fail-on-js-error", action="store_true",
                        help="fail a step whose assertion held but whose page threw "
                             "an uncaught JS exception (always recorded either way)")
+    run_p.add_argument("--a11y-each-page", action="store_true",
+                       help="run the accessibility audit on every page the scenario lands "
+                            "on (default: only the final page; env A11Y_EACH_PAGE=1)")
     run_p.add_argument("--strict", action="store_true",
                        help="refuse to run (exit 2) if scenario validation finds ANY "
                             "issue — unknown keys, wrong types, unset ${VAR}")
