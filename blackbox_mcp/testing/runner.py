@@ -36,6 +36,7 @@ from ..tools.session import reset_session
 from ..tools.snapshot import snapshot
 from ..tools.state import load_state, save_state
 from ..tools.tabs import switch_tab
+from ..tools.viewport import set_viewport
 from ..tools.wait import wait
 from . import report, schema, secrets
 
@@ -211,6 +212,21 @@ async def _dispatch_resolved(step: dict) -> dict:
                 for r in seen[-3:])) if seen else " · 이 구간에 요청이 없습니다"
             out["ai_suggestion"] = (res.get("hint") or
                                     "url_contains/method/status 조건과 scope를 확인") + tail
+
+    elif action == "set_viewport":
+        res = await set_viewport(step.get("width"), step.get("height"), step.get("device"),
+                                 bool(step.get("reset", False)))
+        vs = res.get("viewport") or {}
+        shown = (f"{vs.get('width')}x{vs.get('height')}" if vs else
+                 (res.get("error") or "ok"))
+        out.update(expected=step.get("device") or ("reset" if step.get("reset") else
+                   f"{step.get('width')}x{step.get('height')}"),
+                   actual=shown, passed=bool(res.get("ok")),
+                   ai_reason=f"viewport {res.get('mode') or 'unchanged'}")
+        if not res.get("ok"):
+            out["ai_suggestion"] = res.get("error") or "viewport 변경 실패"
+            if res.get("did_you_mean"):
+                out["ai_suggestion"] += f" — 혹시: {', '.join(res['did_you_mean'][:3])}"
 
     elif action == "snapshot":
         snap = await snapshot(step.get("mode", "a11y"), step.get("focus"), step.get("depth"))

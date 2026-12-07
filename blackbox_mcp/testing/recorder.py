@@ -19,7 +19,7 @@ from .secrets import redact_url
 RECORDABLE = {
     "navigate", "interact", "assert_", "assert_request", "screenshot", "wait",
     "switch_frame", "expect_dialog", "expect_popup", "expect_download",
-    "switch_tab", "reset_session", "use_real_browser",
+    "switch_tab", "set_viewport", "reset_session", "use_real_browser",
     "dismiss_banners", "save_state", "load_state", "mock_route", "unmock_route",
 }
 
@@ -134,6 +134,14 @@ def _interpret(name: str, kwargs: dict, result, exc: Exception | None):
         return (redact_url(want), r.get("actual"), ok, None,
                 f"request {'sent' if ok else 'not as expected'}",
                 None if ok else (r.get("hint") or "url_contains/method/status/scope 확인"))
+    if name == "set_viewport":
+        r = result or {}
+        vs = r.get("viewport") or {}
+        want = (kwargs.get("device") or ("reset" if kwargs.get("reset") else
+                f"{kwargs.get('width')}x{kwargs.get('height')}"))
+        return (want, f"{vs.get('width')}x{vs.get('height')}" if vs else r.get("error"),
+                bool(r.get("ok")), None, f"viewport {r.get('mode') or 'unchanged'}",
+                None if r.get("ok") else r.get("error"))
     if name == "snapshot":
         return ("snapshot", f"{len(result or '')} chars", True, None, "page snapshot", None)
     if name == "screenshot":

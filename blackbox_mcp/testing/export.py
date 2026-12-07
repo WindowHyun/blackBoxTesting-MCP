@@ -61,6 +61,8 @@ _FIELDS: dict[str, tuple[str, dict[str, str]]] = {
         "expect_extension": "expect_extension", "min_bytes": "min_bytes",
         "timeout_ms": "timeout_ms"}),
     "switch_tab":      ("switch_tab",  {"index": "index"}),
+    "set_viewport":    ("set_viewport", {"width": "width", "height": "height",
+                                         "device": "device", "reset": "reset"}),
     "reset_session":   ("reset_session", {}),
     "save_state":      ("save_state",  {"name": "name"}),
     "load_state":      ("load_state",  {"name": "name"}),

@@ -121,6 +121,10 @@ class BrowserSession:
         self._cdp = False          # attached to a user-owned browser via CDP
         self._persistent = False   # launched a real browser with a saved profile
         self._persistent_opts: dict | None = None
+        # Context-level overrides from set_viewport (a device descriptor and/or a
+        # viewport size). Re-applied by _new_context so reset_session keeps the
+        # emulation — it is configuration (like the proxy), not page state.
+        self._emulation: dict = {}
         # Current iframe context for CT-09 as a chain (outer → inner); empty ==
         # main page. A list, not a single selector: nested iframes are only
         # reachable by chaining frame_locator() calls — no selector string can
@@ -199,8 +203,8 @@ class BrowserSession:
             CONFIG.browser, used, CONFIG.headless, CONFIG.stealth,
         )
 
-    async def _new_context(self, storage_state: str | None = None) -> None:
-        ctx_kwargs: dict = {**_context_kwargs()}
+    async def _new_context(self, storage_state: str | dict | None = None) -> None:
+        ctx_kwargs: dict = {**_context_kwargs(), **self._emulation}
         if storage_state is not None:
             # Restore cookies/localStorage exported by save_state — auth reuse
             # without a persistent profile (works headless/CI).
@@ -221,6 +225,66 @@ class BrowserSession:
         """BR-04: wipe context (cookies/session/storage) + buffers, fresh page."""
         async with self._op_lock:
             await self._reset_impl()
+
+    # ── viewport / device emulation ──────────────────────────────
+    def _owns_context(self) -> bool:
+        return not (self._cdp or self._persistent)
+
+    def viewport_size(self) -> dict | None:
+        try:
+            return self.page.viewport_size
+        except Exception:
+            return None
+
+    async def apply_viewport(self, width: int, height: int) -> None:
+        """Resize every open page. For a context we own, also remember the size
+        so a reset_session / new context starts at it. (A tab opened later in
+        the SAME context keeps the context default — Playwright sizes pages, not
+        the context, once it exists.)"""
+        async with self._op_lock:
+            size = {"width": width, "height": height}
+            if self._owns_context():
+                self._emulation["viewport"] = size
+                pages = list(self._context.pages)
+            else:
+                pages = [self.page]
+            for pg in pages:
+                await pg.set_viewport_size(size)
+
+    async def apply_device(self, name: str) -> dict:
+        """Emulate a Playwright device descriptor (UA, viewport, DPR, touch,
+        is_mobile). Those are context-level, so the context is recreated —
+        cookies/localStorage are carried over, the page and any mock_route are
+        not. Chromium keeps running: only the descriptor's settings are applied,
+        not the named browser engine."""
+        async with self._op_lock:
+            if not self._owns_context():
+                raise RuntimeError(
+                    "device emulation needs a context we own — real-browser modes "
+                    "(CDP/persistent profile) keep their own window; use width/height.")
+            desc = dict(self._pw.devices[name])
+            desc.pop("default_browser_type", None)
+            state = await self._context.storage_state()
+            await self._context.close()
+            self._emulation = desc
+            await self._new_context(storage_state=state)
+            return desc
+
+    async def clear_emulation(self) -> None:
+        """Back to the configured defaults (VIEWPORT/stealth), device included."""
+        async with self._op_lock:
+            had_device = any(k != "viewport" for k in self._emulation)
+            self._emulation = {}
+            if not self._owns_context():
+                return
+            if had_device:
+                state = await self._context.storage_state()
+                await self._context.close()
+                await self._new_context(storage_state=state)
+            else:
+                size = _context_kwargs().get("viewport") or {"width": 1280, "height": 720}
+                for pg in list(self._context.pages):
+                    await pg.set_viewport_size(size)
 
     async def load_storage_state(self, path: str) -> None:
         """Replace the context with a fresh one seeded from a storage-state file

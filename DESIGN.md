@@ -364,6 +364,18 @@ API:
     요청이 늦게 올 수 있으므로 `timeout_ms` 예산을 **끝까지** 기다린 뒤 판정. 그 외는 통과 즉시 반환.
   - **자격증명 보호:** 결과/리포트에 나가는 URL·바디는 `redact_url`/`redact_body`(자격증명 이름의
     쿼리·JSON·폼 키 → `***`, 해석된 `${VAR}`는 scrub, 300자 캡)를 거친다. 매칭 자체는 원문 기준.
+- **set_viewport (CT-13):** 반응형/모바일 검증. 정확히 한 모드 — `width`+`height`(리사이즈, 모든
+  브라우저 모드 가능) · `device="iPhone 13"`(Playwright 디바이스 디스크립터: UA·viewport·DPR·
+  touch·is_mobile) · `reset=True`. `device="list"`는 이름 목록, 오타는 `did_you_mean`.
+  - **device는 컨텍스트 수준 옵션**이라 컨텍스트를 재생성한다: `storage_state()`로 쿠키/
+    localStorage는 이월(로그인 유지), 페이지는 `about:blank`, `mock_route`는 해제 — 그래서 반드시
+    `navigate` **앞에** 둔다(스키마가 navigate 뒤의 device에 warning). CDP/영구프로필은 자기 창을
+    쓰므로 device는 거부, 리사이즈만 허용.
+  - `session._emulation`에 보관해 `reset_session`이 새 컨텍스트를 만들 때도 유지(설정이지 상태가
+    아니다). `reset=True`가 기본값(VIEWPORT/stealth)으로 복귀. 리사이즈는 열린 모든 페이지에 적용
+    (이후 같은 컨텍스트에서 열린 탭은 컨텍스트 기본 크기).
+  - 엔진은 Chromium 그대로 — iPhone 디스크립터의 `default_browser_type=webkit`은 버린다(에뮬레이션이지
+    Safari 검증이 아님).
 - **wait (CT-08):** ms 주어지면 고정 대기, selector 주어지면 등장/텍스트 변경 대기.
 - **expect_dialog (CT-10):** `page.on("dialog", ...)`로 핸들러를 arm 하거나
   `page.expect_event("dialog")` 컨텍스트로 대기 → `dialog.message()`로 텍스트
@@ -786,6 +798,14 @@ input_value/get_attribute/inner_text` 모두 요소가 없으면 `timeout`(기�
 `count()==0` 선행 + `timeout=1000` 지정. `is_checked`는 체크 불가 요소(`<p>`)에서, `input_value`는
 비입력 요소에서 예외를 던진다(→ "검사 불가"로 변환). `is_enabled`는 `disabled` 속성뿐 아니라
 조상 `<fieldset disabled>`도 반영한다.
+
+**Playwright 디바이스 에뮬레이션 (실측, 2026-12, Chromium)** — `playwright.devices`는 207개 디스크립터
+(`user_agent, viewport, device_scale_factor, is_mobile, has_touch, screen, default_browser_type`);
+`new_context(**desc)`는 `default_browser_type`를 빼야 받는다. `BrowserContext.storage_state()`는
+dict(`cookies`,`origins`)를 반환하고 `new_context(storage_state=<dict>)`가 그대로 받는다. is_mobile
+컨텍스트는 `<meta name=viewport>`가 없는 페이지를 980px 레이아웃으로 그린다(실기기와 동일 —
+`innerWidth=980`을 측정). `Page.set_viewport_size`는 페이지 단위라 같은 컨텍스트의 다른 탭엔
+적용되지 않는다.
 
 **MCP Python SDK (FastMCP)** — `modelcontextprotocol/python-sdk` README
 - `from mcp.server.fastmcp import FastMCP` / `@mcp.tool()` 데코레이터 ✅

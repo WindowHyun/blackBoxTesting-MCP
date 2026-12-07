@@ -54,6 +54,7 @@ class _Spec:
     optional: tuple[str, ...] = ()
     str_fields: tuple[str, ...] = ()
     int_fields: tuple[str, ...] = ()
+    bool_fields: tuple[str, ...] = ()
     enums: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
@@ -104,6 +105,9 @@ SPECS: dict[str, _Spec] = {
                         int_fields=("status",)),
     "unmock_route": _Spec(optional=("pattern",), str_fields=("pattern",)),
     "screenshot": _Spec(),
+    "set_viewport": _Spec(optional=("width", "height", "device", "reset"),
+                          str_fields=("device",), int_fields=("width", "height"),
+                          bool_fields=("reset",)),
     "expect_dialog": _Spec(
         required=("trigger",),
         optional=("dialog_action", "expected_text", "accept_text"),
@@ -166,6 +170,12 @@ def _validate_step(step_no: int, step: Any) -> list[dict]:
                               f"'{key}'는 정수여야 합니다 (받은 값: "
                               f"{type(step[key]).__name__})"))
 
+    for key in spec.bool_fields:
+        if key in step and step[key] is not None and not isinstance(step[key], bool):
+            out.append(_issue(step_no, action, ERROR, key,
+                              f"'{key}'는 true/false여야 합니다 (받은 값: "
+                              f"{type(step[key]).__name__})"))
+
     for key, choices in spec.enums:
         val = step.get(key)
         if key in step and val is not None and val not in choices:
@@ -193,6 +203,16 @@ def _validate_step(step_no: int, step: Any) -> list[dict]:
     if action == "wait" and step.get("ms") is None and step.get("selector") is None:
         out.append(_issue(step_no, action, ERROR, None,
                           "'ms' 또는 'selector' 중 하나가 필요합니다"))
+    if action == "set_viewport":
+        modes = sum([bool(step.get("reset")), step.get("device") is not None,
+                     step.get("width") is not None or step.get("height") is not None])
+        if modes != 1:
+            out.append(_issue(step_no, action, ERROR, None,
+                              "정확히 하나를 지정하세요: width+height, device, 또는 reset=true"))
+        elif (step.get("device") is None and not step.get("reset")
+              and (step.get("width") is None or step.get("height") is None)):
+            out.append(_issue(step_no, action, ERROR, None,
+                              "width와 height를 함께 지정하세요"))
     if action in ("assert", "assert_") and step.get("kind") in NEEDS_EXPECTED:
         kind = step.get("kind")
         exp = step.get("expected")
@@ -235,8 +255,17 @@ def validate_steps(steps: Any) -> list[dict]:
     if not steps:
         return [_issue(0, None, ERROR, None, "스텝이 하나도 없습니다")]
     issues: list[dict] = []
+    navigated = False
     for i, step in enumerate(steps, start=1):
         issues.extend(_validate_step(i, step))
+        act = step.get("action") if isinstance(step, dict) else None
+        if act == "navigate":
+            navigated = True
+        elif (act == "set_viewport" and navigated
+              and step.get("device") not in (None, "list")):
+            issues.append(_issue(i, act, WARNING, "device",
+                                 "device 전환은 컨텍스트를 재생성해 현재 페이지가 초기화됩니다 "
+                                 "(mock_route도 해제) — navigate 앞에 두세요"))
     return issues
 
 

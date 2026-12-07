@@ -74,6 +74,9 @@ GitHub Release 발행 또는 Actions `Release → Run workflow`).
 - 출력 경로는 **홈 기준 절대경로**(`~/ui-blackbox/...`). MCP 서버 cwd가 시스템 경로일 수 있어 상대경로 저장은 막힌다(`ensure_dirs` 홈 폴백).
 - recorder 래핑은 **MCP 등록 함수만** 감싼다(모듈 함수는 unwrapped) → `run_scenario` 내부 호출은 이중 기록 안 됨. 래퍼는 반환 어노테이션을 떼서 `Image` 스키마 오류를 피한다.
 - 브라우저 CDN(`cdn.playwright.dev`) 차단 환경: `CHROMIUM_EXECUTABLE`/사전설치 자동감지로 우회.
+- `set_viewport(device=…)`는 **컨텍스트를 재생성**(쿠키는 `storage_state`로 이월, 페이지·mock은 소실). 에뮬레이션은
+  `session._emulation`에 두고 `_new_context`가 매번 합쳐 적용 → `reset_session` 후에도 유지. 새 컨텍스트 생성 경로를
+  추가하면 `_new_context`를 거칠 것.
 - 요청 로그(`buffers.requests`)는 `navigate`/`interact` 시작 시 `mark_requests()`로 윈도우를 끊는다 —
   `assert_request` 기본 scope가 이 마크 이후다(새 액션 도구를 추가하면 마크 여부를 결정할 것). 요청 URL/바디가
   리포트에 닿는 곳은 반드시 `secrets.redact_url`/`redact_body` 경유(바디는 로그인 비밀번호를 담는다).

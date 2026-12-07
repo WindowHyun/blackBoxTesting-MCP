@@ -236,11 +236,11 @@ Example: `/ui-test` → `open example.com, click the login button, take a screen
 
 ---
 
-## 🧰 MCP Tools (35)
+## 🧰 MCP Tools (36)
 
 | Group | Tools |
 |---|---|
-| Core | `navigate` · `snapshot` (a11y/dom) · `screenshot` · `interact` · `assert_` (text/URL/count **+ value · enabled · checked · attribute · hidden**, `timeout_ms` auto-retry) · `get_console_logs` · `get_network_errors` · **`assert_request`** (verify the page *sent* `POST /api/orders` with the right body/status — or sent nothing) · `get_requests` (full request log, credentials masked) |
+| Core | `navigate` · `snapshot` (a11y/dom) · `screenshot` · `interact` · `assert_` (text/URL/count **+ value · enabled · checked · attribute · hidden**, `timeout_ms` auto-retry) · `get_console_logs` · `get_network_errors` · **`assert_request`** (verify the page *sent* `POST /api/orders` with the right body/status — or sent nothing) · `get_requests` (full request log, credentials masked) · **`set_viewport`** (resize, or emulate `iPhone 13`/`Pixel 7`/… with touch + mobile UA; login cookies survive) |
 | Extended | `wait` · `switch_frame` · `expect_dialog` · `get_dialogs` · `reset_session` · `use_real_browser` · `dismiss_banners` · `status` |
 | Popups & tabs | `expect_popup` · `list_tabs` · `switch_tab` — deterministic popup handling and a way back to the opener |
 | Files | `interact(action="upload")` · `expect_download` — attachment upload, and download verified by name/extension/size |
