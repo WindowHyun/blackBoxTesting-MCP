@@ -15,6 +15,12 @@ from blackbox_mcp.tools.viewport import set_viewport
 
 
 async def _text(session, sel="#dims"):
+    """The page's own readout. It is refreshed by a `resize` listener, which the
+    browser fires asynchronously after set_viewport_size — so wait until the text
+    agrees with the real inner size instead of reading it once (a race otherwise)."""
+    await session.page.wait_for_function(
+        "() => document.getElementById('dims').textContent.startsWith(innerWidth + 'x' + innerHeight)",
+        timeout=3000)
     return await session.page.locator(sel).inner_text()
 
 

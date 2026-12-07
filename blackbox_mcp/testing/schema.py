@@ -231,11 +231,20 @@ def _validate_step(step_no: int, step: Any) -> list[dict]:
     # ${VAR} that has no value in this process's environment. Names only —
     # never the resolved values.
     missing: list[str] = []
+    blocked: list[str] = []
     for key, val in step.items():
         if isinstance(val, str):
             for name in secrets.unresolved_vars(val):
                 if name not in missing:
                     missing.append(name)
+            for name in secrets.blocked_vars(val):
+                if name not in blocked:
+                    blocked.append(name)
+    if blocked:
+        out.append(_issue(step_no, action, WARNING, None,
+                          f"SCENARIO_ENV_PREFIXES가 읽기를 차단한 환경변수: "
+                          f"{', '.join(blocked)} — 실행 시 ${{...}} 문자열 그대로 입력됩니다 "
+                          "(허용 접두사로 이름을 바꾸세요)"))
     if missing:
         out.append(_issue(step_no, action, WARNING, None,
                           f"환경변수가 설정되지 않았습니다: {', '.join(missing)} — "

@@ -10,6 +10,7 @@ import sys
 from importlib.metadata import PackageNotFoundError, version
 
 from ..browser import session as session_mod
+from .. import guard
 from ..config import CONFIG, effective_browser, redact_url
 from ._registry import tool
 
@@ -44,6 +45,7 @@ async def status() -> dict:
             "http_credentials": bool(CONFIG.http_username),
             "auth_server_allowlist": CONFIG.auth_server_allowlist,
             "ignore_https_errors": CONFIG.ignore_https_errors,
+            "guardrails": guard.summary(),
         },
     }
 

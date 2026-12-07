@@ -31,6 +31,13 @@ def _as_int(value: str | None, default: int) -> int:
         return default
 
 
+def _as_list(value: str | None) -> tuple[str, ...]:
+    """Comma-separated env value → tuple of non-empty stripped items."""
+    if not value:
+        return ()
+    return tuple(p.strip() for p in value.split(",") if p.strip())
+
+
 _DEFAULT_A11Y_TAGS = ("wcag2a", "wcag2aa", "wcag21a", "wcag21aa")
 
 
@@ -148,6 +155,11 @@ class Config:
     # Path to an axe.min.js (사내망: vendored copy). Unset → the one shipped by the
     # optional `ui-blackbox-mcp[a11y]` extra.
     axe_js: str | None = None
+    # ── guardrails (guard.py) — all opt-in; defaults keep today's behaviour ───
+    allowed_hosts: tuple[str, ...] = ()
+    allow_file_urls: bool = True
+    upload_roots: tuple[str, ...] = ()
+    env_prefixes: tuple[str, ...] = ()
 
     @staticmethod
     def from_env() -> "Config":
@@ -181,6 +193,10 @@ class Config:
             a11y_each_page=_as_bool(os.getenv("A11Y_EACH_PAGE"), False),
             a11y_tags=_as_tags(os.getenv("A11Y_TAGS")),
             axe_js=(os.getenv("AXE_JS") or None),
+            allowed_hosts=_as_list(os.getenv("ALLOWED_HOSTS")),
+            allow_file_urls=_as_bool(os.getenv("ALLOW_FILE_URLS"), True),
+            upload_roots=_as_list(os.getenv("UPLOAD_ROOT")),
+            env_prefixes=_as_list(os.getenv("SCENARIO_ENV_PREFIXES")),
         )
 
     # ── derived launch/context options ───────────────────────────

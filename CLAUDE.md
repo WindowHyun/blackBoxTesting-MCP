@@ -26,7 +26,7 @@ python -m venv .venv
 - `blackbox_mcp/cli.py` — CI 진입점(`ui-blackbox run/list/validate/doctor`): MCP 없이 runner/report 직접 호출, exit code+JUnit, `--parallel`은 서브프로세스 격리
 - `blackbox_mcp/tools/` — **MCP Tool = 파일 1개**. `_registry.py`의 `@tool`로 등록(`@prompt`=슬래시 명령은 `_prompts.py`). register_all이 액션 도구를 recorder로 래핑
 - `blackbox_mcp/browser/` — `session.py`(싱글톤 + 4 모드: 번들/채널·스텔스/영구프로필/CDP — DESIGN §3.7), `listeners.py`(콘솔/네트워크 버퍼), `locator.py`(D2 체인)
-- `blackbox_mcp/testing/` — `runner.py`(시나리오+trace_on_failure), `report.py`(JSON/MD/HTML+회귀+리테인션), `recorder.py`(액션 자동 기록→save_report), `export.py`(기록→시나리오 스텝 변환, 순수 — 리터럴 자격증명은 `${VAR}`로 치환, 리포트 `raw`가 아니라 호출 인자에서 빌드), `a11y.py`(접근성 — axe-core 선택 extra/`AXE_JS`, 없으면 휴리스틱 폴백, 엔진명 항상 보고), `library.py`, `secrets.py`(마스킹), `casegen.py`(분석→케이스 시드, 순수), `schema.py`(스텝 검증 — 러너가 읽는 키와 `SPECS`를 일치시킬 것, `tests/test_schema.py`가 드리프트 감시)
+- `blackbox_mcp/testing/` — `runner.py`(시나리오+trace_on_failure), `report.py`(JSON/MD/HTML+회귀+리테인션), `recorder.py`(액션 자동 기록→save_report), `export.py`(기록→시나리오 스텝 변환, 순수 — 리터럴 자격증명은 `${VAR}`로 치환, 리포트 `raw`가 아니라 호출 인자에서 빌드), `guard.py`(opt-in 가드레일 — 호스트/file/업로드/`${VAR}` 접두사), `a11y.py`(접근성 — axe-core 선택 extra/`AXE_JS`, 없으면 휴리스틱 폴백, 엔진명 항상 보고), `library.py`, `secrets.py`(마스킹), `casegen.py`(분석→케이스 시드, 순수), `schema.py`(스텝 검증 — 러너가 읽는 키와 `SPECS`를 일치시킬 것, `tests/test_schema.py`가 드리프트 감시)
 - 확장 도구: `tools/state.py`(로그인 상태 저장/로드 — headless 재사용·역할 전환), `tools/mock.py`(네트워크 모킹 — 컨텍스트 수명, reset 후 재장착)
 - `tests/` — 브라우저 없는 단위 + `file://` 픽스처 통합. 브라우저 필요 테스트는 `browser` 마커(자동 부여) — 고속 레인: `-m "not browser"`
 
@@ -74,6 +74,10 @@ GitHub Release 발행 또는 Actions `Release → Run workflow`).
 - 출력 경로는 **홈 기준 절대경로**(`~/ui-blackbox/...`). MCP 서버 cwd가 시스템 경로일 수 있어 상대경로 저장은 막힌다(`ensure_dirs` 홈 폴백).
 - recorder 래핑은 **MCP 등록 함수만** 감싼다(모듈 함수는 unwrapped) → `run_scenario` 내부 호출은 이중 기록 안 됨. 래퍼는 반환 어노테이션을 떼서 `Image` 스키마 오류를 피한다.
 - 브라우저 CDN(`cdn.playwright.dev`) 차단 환경: `CHROMIUM_EXECUTABLE`/사전설치 자동감지로 우회.
+- **가드레일(`guard.py`, 전부 opt-in)**: `ALLOWED_HOSTS` 등. 서버측 302 리다이렉트는 **route에 보이지 않는다**(실측) →
+  `framenavigated`로 사후 무력화(`session._on_frame_navigated`)가 백스톱. 프레임을 모르는 이동 요청(팝업 첫 요청)은
+  최상위로 간주(fail-closed). 차단은 `abort("aborted")`(blockedbyclient는 오류 페이지로 교체). 가드 route는 컴파일된
+  정규식 패턴 — `unroute_all()`을 쓰지 말 것(가드까지 지워짐). 새 컨텍스트 생성 경로는 `guard.install_route_guard` 호출 필수.
 - `set_viewport(device=…)`는 **컨텍스트를 재생성**(쿠키는 `storage_state`로 이월, 페이지·mock은 소실). 에뮬레이션은
   `session._emulation`에 두고 `_new_context`가 매번 합쳐 적용 → `reset_session` 후에도 유지. 새 컨텍스트 생성 경로를
   추가하면 `_new_context`를 거칠 것.

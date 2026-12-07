@@ -11,6 +11,8 @@ import logging
 import os
 import re
 
+from .. import guard
+
 log = logging.getLogger(__name__)
 
 _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -67,6 +69,8 @@ def resolve(value: str) -> str:
 
     def _sub(m: re.Match) -> str:
         var = m.group(1)
+        if not guard.env_allowed(var):          # SCENARIO_ENV_PREFIXES: stay literal
+            return m.group(0)
         val = os.getenv(var)
         if val is None:
             return m.group(0)
@@ -86,11 +90,19 @@ def resolve(value: str) -> str:
 
 
 def unresolved_vars(value: str) -> list[str]:
-    """${VAR} references with no matching environment variable."""
+    """${VAR} references with no matching environment variable (names the
+    prefix guardrail blocks are reported by blocked_vars, not here)."""
     if not isinstance(value, str):
         return []
     return [m.group(1) for m in _VAR.finditer(value)
-            if os.getenv(m.group(1)) is None]
+            if guard.env_allowed(m.group(1)) and os.getenv(m.group(1)) is None]
+
+
+def blocked_vars(value: str) -> list[str]:
+    """${VAR} references refused by SCENARIO_ENV_PREFIXES (left literal)."""
+    if not isinstance(value, str):
+        return []
+    return [m.group(1) for m in _VAR.finditer(value) if not guard.env_allowed(m.group(1))]
 
 
 def clear_registry() -> None:

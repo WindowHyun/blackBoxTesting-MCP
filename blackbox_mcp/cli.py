@@ -497,6 +497,17 @@ def _cmd_doctor(args) -> int:  # noqa: ARG001
         ok = False
         print(f"  report_dir: ✗ {exc}")
     print(f"  scenario_dir: {CONFIG.scenario_dir}")
+    from . import guard
+    g = guard.summary()
+    if any(v not in (None, True) for v in g.values()):
+        print("  guardrails:")
+        print(f"    allowed_hosts: {', '.join(g['allowed_hosts']) if g['allowed_hosts'] else '-'}")
+        print(f"    file URLs: {'allowed' if g['allow_file_urls'] else 'BLOCKED'}")
+        print(f"    upload_root: {', '.join(g['upload_roots']) if g['upload_roots'] else '-'}")
+        print(f"    env prefixes: {', '.join(g['env_prefixes']) if g['env_prefixes'] else '- (모든 ${VAR} 해석)'}")
+    else:
+        print("  guardrails: none (모든 호스트·file://·업로드 경로·${VAR} 허용 — "
+              "에이전트 사용 시 ALLOWED_HOSTS/UPLOAD_ROOT/SCENARIO_ENV_PREFIXES 권장)")
     from .testing import a11y
     eng = a11y.engine_name()
     print(f"  a11y: {eng}" + ("" if eng != "heuristic" else

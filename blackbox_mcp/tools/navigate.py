@@ -4,6 +4,7 @@ from __future__ import annotations
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from ..browser import get_session
+from .. import guard
 from ..config import CONFIG
 from ..testing.secrets import scrub
 from ._registry import tool
@@ -18,7 +19,14 @@ async def navigate(url: str, wait_until: str | None = None) -> dict:
     session.buffers.mark_requests()      # assert_request's default window starts here
     # A top-level navigation invalidates any iframe we'd switched into.
     session.set_frame(None)
+    session._guard_reason = None          # a stale verdict must not fail this navigation
     wu = wait_until or CONFIG.default_wait_until
+
+    blocked = guard.check_url(url)
+    if blocked:
+        # Same shape as a DNS/refused failure so the runner marks the step failed.
+        return {"title": None, "url": session.page.url, "status": None,
+                "settled": False, "wait_until": wu, "error": f"blocked: {blocked}"}
 
     settled = True
     try:
@@ -45,6 +53,13 @@ async def navigate(url: str, wait_until: str | None = None) -> dict:
             "wait_until": wu,
             "error": scrub(f"{type(exc).__name__}: {exc}"),
         }
+
+    forbidden = await session.enforce_navigation_policy() if guard.active() else None
+    if forbidden:
+        # Server-side redirect to a forbidden host: undone, and reported as a failure.
+        return {"title": None, "url": session.page.url, "status": None,
+                "settled": False, "wait_until": wu,
+                "error": f"blocked: 리다이렉트 결과가 허용되지 않음 — {forbidden}"}
 
     return {
         "title": await session.page.title(),

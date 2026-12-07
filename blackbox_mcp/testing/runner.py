@@ -113,14 +113,31 @@ def _resolve_step(step: dict) -> tuple[dict, list[str]]:
     return out, missing
 
 
+def _blocked_vars(step: dict) -> list[str]:
+    """${VAR} names in a step that SCENARIO_ENV_PREFIXES refuses to resolve."""
+    blocked: list[str] = []
+    for value in step.values():
+        for name in secrets.blocked_vars(value):
+            if name not in blocked:
+                blocked.append(name)
+    return blocked
+
+
 async def _dispatch(step: dict) -> dict:
     """Resolve ``${VAR}`` across the step, run it, and annotate missing vars."""
     resolved, missing = _resolve_step(step)
+    blocked = _blocked_vars(step)
     out = await _dispatch_resolved(resolved)
+    notes = []
     if missing:
-        note = (f"env var(s) not set: {', '.join(missing)} — "
-                "the literal ${...} placeholder was used")
+        notes.append(f"env var(s) not set: {', '.join(missing)} — "
+                     "the literal ${...} placeholder was used")
+    if blocked:
+        notes.append(f"env var(s) blocked by SCENARIO_ENV_PREFIXES: {', '.join(blocked)} — "
+                     "the literal ${...} placeholder was used")
+    if notes:
         prev = out.get("ai_suggestion")
+        note = " · ".join(notes)
         out["ai_suggestion"] = f"{prev} · {note}" if prev else note
     return out
 

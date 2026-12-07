@@ -12,8 +12,9 @@ import logging
 import os
 from typing import Any
 
+from .. import guard
 from ..config import CONFIG, effective_browser
-from .listeners import EventBuffers, attach
+from .listeners import EventBuffers, NetworkEntry, attach
 
 log = logging.getLogger(__name__)
 
@@ -133,6 +134,12 @@ class BrowserSession:
         # Pending "the popup we just adopted is still loading" task — see
         # _adopt_page/settle.
         self._page_ready: Any = None
+        # ALLOWED_HOSTS: pending "send the page that was redirected somewhere
+        # forbidden back to about:blank" task (see _on_frame_navigated).
+        self._guard_task: Any = None
+        # Why the last forbidden commit was undone (the undo itself leaves the page
+        # on about:blank, which looks innocent — navigate needs the reason).
+        self._guard_reason: str | None = None
         self.buffers = EventBuffers()
         # Serializes lifecycle mutations (reset / switch_to_persistent /
         # restart / close) against EACH OTHER, so two lifecycle ops can't tear
@@ -161,6 +168,7 @@ class BrowserSession:
                               else await self._context.new_page())
                 self._frame_chain = []
                 self.buffers.clear()
+                await guard.install_route_guard(self._context, self.buffers)
                 self._watch_page(self._page)
                 self._track_pages()
                 log.info("BrowserSession attached over CDP: %s", CONFIG.cdp_url)
@@ -210,6 +218,7 @@ class BrowserSession:
             # without a persistent profile (works headless/CI).
             ctx_kwargs["storage_state"] = storage_state
         self._context = await self._browser.new_context(**ctx_kwargs)
+        await guard.install_route_guard(self._context, self.buffers)
         if CONFIG.stealth:
             # hide the most obvious automation signal
             await self._context.add_init_script(
@@ -377,6 +386,7 @@ class BrowserSession:
         self._persistent, self._cdp = True, False
         self._frame_chain = []
         self.buffers.clear()
+        await guard.install_route_guard(self._context, self.buffers)
         self._watch_page(self._page)
         self._track_pages()
         log.info("BrowserSession → real persistent browser (%s, profile=%s)", used, profile)
@@ -537,6 +547,7 @@ class BrowserSession:
         page._bbx_watched = True
         attach(page, self.buffers)
         page.on("close", lambda: self._on_page_closed(page))
+        page.on("framenavigated", self._on_frame_navigated)
 
     def _adopt_page(self, page) -> None:
         """Follow a popup/new tab so a flow that opens one keeps working.
@@ -580,6 +591,58 @@ class BrowserSession:
         except Exception:
             pass
 
+    def _on_frame_navigated(self, frame) -> None:
+        """ALLOWED_HOSTS backstop for server-side redirects (routes never see the
+        302 hop): a main frame that COMMITTED on a forbidden host is replaced by
+        about:blank before any tool reads it, and the violation is recorded."""
+        if not guard.active():
+            return
+        try:
+            if frame.parent_frame is not None:
+                return
+            url = frame.url
+            page = frame.page
+        except Exception:
+            return
+        reason = guard.check_url(url)
+        if reason is None:
+            return
+        from ..testing.secrets import redact_url
+        self._guard_reason = reason
+        self.buffers.add_network(NetworkEntry(
+            url=redact_url(url), method="GET",
+            failure=f"blocked: {reason} (리다이렉트로 도착 — about:blank로 되돌림)"))
+        self._guard_task = asyncio.ensure_future(self._neutralize(page))
+
+    @staticmethod
+    async def _neutralize(page) -> None:
+        try:
+            await page.goto("about:blank")
+        except Exception:
+            pass
+
+    async def enforce_navigation_policy(self) -> str | None:
+        """After a navigation: if the page ended on a forbidden host, make sure it
+        is neutralized and return the reason (else None). Used by ``navigate`` so
+        its result can say so instead of reporting the forbidden page's title."""
+        task, self._guard_task = self._guard_task, None
+        if task is not None:
+            try:
+                await task
+            except Exception:
+                pass
+        recorded, self._guard_reason = self._guard_reason, None
+        if recorded:
+            return recorded
+        try:
+            url = self.page.url
+        except Exception:
+            return None
+        reason = guard.check_url(url)
+        if reason:
+            await self._neutralize(self.page)
+        return reason
+
     async def settle(self) -> None:
         """Await a pending popup load, if any. Cheap no-op otherwise.
 
@@ -587,6 +650,12 @@ class BrowserSession:
         popup timing is handled in one place instead of every tool remembering
         to wait.
         """
+        guard_task, self._guard_task = self._guard_task, None
+        if guard_task is not None:           # a forbidden redirect is being undone
+            try:
+                await guard_task
+            except Exception:
+                pass
         task, self._page_ready = self._page_ready, None
         if task is None or task.done():
             return

@@ -5,6 +5,7 @@ import os
 
 from ..browser import get_session
 from ..browser.locator import resolve
+from .. import guard
 from ..config import CONFIG
 from ..testing.secrets import is_sensitive_name, mask_value, resolve as resolve_env, scrub
 from ._registry import tool
@@ -73,6 +74,10 @@ def _upload_paths(value: str) -> tuple[list[str], str | None]:
     if not paths:
         return [], "no file path given"
     expanded = [os.path.expanduser(p) for p in paths]
+    for p in expanded:                      # UPLOAD_ROOT guardrail (before touching the FS)
+        refused = guard.check_upload_path(p)
+        if refused:
+            return [], f"blocked: {refused}"
     missing = [p for p in expanded if not os.path.isfile(p)]
     if missing:
         return [], f"file(s) not found: {', '.join(missing)}"
