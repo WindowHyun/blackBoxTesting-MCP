@@ -28,6 +28,7 @@ python -m venv .venv
 - `blackbox_mcp/browser/` — `session.py`(싱글톤 + 4 모드: 번들/채널·스텔스/영구프로필/CDP — DESIGN §3.7), `listeners.py`(콘솔/네트워크 버퍼), `locator.py`(D2 체인)
 - `blackbox_mcp/testing/` — `runner.py`(시나리오+trace_on_failure), `report.py`(JSON/MD/HTML+회귀+리테인션), `recorder.py`(액션 자동 기록→save_report), `export.py`(기록→시나리오 스텝 변환, 순수 — 리터럴 자격증명은 `${VAR}`로 치환, 리포트 `raw`가 아니라 호출 인자에서 빌드), `guard.py`(opt-in 가드레일 — 호스트/file/업로드/`${VAR}` 접두사), `a11y.py`(접근성 — axe-core 선택 extra/`AXE_JS`, 없으면 휴리스틱 폴백, 엔진명 항상 보고), `library.py`, `secrets.py`(마스킹), `casegen.py`(분석→케이스 시드, 순수), `schema.py`(스텝 검증 — 러너가 읽는 키와 `SPECS`를 일치시킬 것, `tests/test_schema.py`가 드리프트 감시)
 - 확장 도구: `tools/state.py`(로그인 상태 저장/로드 — headless 재사용·역할 전환), `tools/mock.py`(네트워크 모킹 — 컨텍스트 수명, reset 후 재장착)
+- 리포트 인사이트: `report.compute_regression`이 `slow_steps`(≥1s **그리고** ≥중앙값×3)와 `flaky`(history JSON의 `step_history` p/f/r, 최근 10회, 겹침 가드·skipped 무기록)를 채운다. HTML trace 링크는 report_dir 하위 zip만.
 - `tests/` — 브라우저 없는 단위 + `file://` 픽스처 통합. 브라우저 필요 테스트는 `browser` 마커(자동 부여) — 고속 레인: `-m "not browser"`
 
 ## 불변 규칙 (반드시 지킬 것)
@@ -100,4 +101,5 @@ GitHub Release 발행 또는 Actions `Release → Run workflow`).
 - `secrets.scrub`은 긴 값부터 치환(부분문자열 secret 잔여 노출 방지). HTML 리포트 스크린샷 임베드는 report_dir 하위 경로만.
 - `ai_reason`/`ai_suggestion`은 러너에선 **규칙 기반**(리포트 각주로 명시) — 대화형(Claude)에선 호스트 LLM이 보강. 필드명은 스키마(DESIGN §6.1)라 유지.
 - 서버는 **단일 테넌트**(프로세스당 세션 1개·전역 recorder). 병렬은 CLI 프로세스 분리로만. 공유 서버는 스코프 밖(아키텍처 재작업 필요).
+- CI 레인(`.github/workflows/ci.yml`): lint(ruff·mypy) · unit(3 OS, 브라우저 없음) · browser(3 OS, 실 Chromium). browser의 Windows/macOS는 `experimental: true`(`continue-on-error`) — green 이력이 쌓이면 matrix에서 false로 올려 게이트화. 로컬에서 검증 불가(워크플로 YAML 문법만 확인됨).
 - 린트 게이트: `ruff check blackbox_mcp`·`mypy blackbox_mcp` 둘 다 CI 차단(현재 clean). 세션의 Playwright 속성은 `Any`로 타입(옵셔널-init — 생존은 `is_alive()`가 런타임 보장). mypy 메이저는 pyproject에서 `<2` 캡.

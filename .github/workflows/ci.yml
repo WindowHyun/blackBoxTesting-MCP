@@ -50,9 +50,26 @@ jobs:
       - run: python -m pytest -q -m "not browser"
 
   # Full lane: everything, with real Chromium (integration + E2E + modes).
+  # Claude Desktop is a Windows/macOS client, so the browser-backed suite must
+  # hold there too (file:// URLs, paths, process/signal handling, launch args
+  # differ per OS). Linux is the blocking gate. Windows/macOS report but do not
+  # block (`continue-on-error`) until they have a green history — then flip
+  # `experimental` to false per OS to promote it to a gate.
   browser:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+    name: browser (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            experimental: false
+          - os: windows-latest
+            experimental: true
+          - os: macos-latest
+            experimental: true
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -60,5 +77,6 @@ jobs:
           python-version: "3.11"
           cache: pip
       - run: pip install -e ".[dev]"
+      # --with-deps installs OS libraries on Linux and is a no-op elsewhere.
       - run: python -m playwright install --with-deps chromium
       - run: python -m pytest -q
