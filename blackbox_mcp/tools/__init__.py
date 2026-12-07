@@ -35,6 +35,7 @@ _TOOL_MODULES = (
     "validate",
     "savereport",
     "generate",
+    "analyze",
     "library",
     "status",
 )

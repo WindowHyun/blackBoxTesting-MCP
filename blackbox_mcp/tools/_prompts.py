@@ -54,6 +54,8 @@ _MATRIX = (
     "선택 필드의 오타는 에러 없이 무시돼 기본 동작으로 실행된다)\n"
     "- 원인 불명 실패 → `status`로 세션 상태 확인 + `get_console_logs`/"
     "`get_network_errors`로 증거 수집\n"
+    "- 무엇을 테스트할지 모름/화면을 보고 케이스를 만들어야 함 → `analyze_page`(폼 제약·"
+    "링크·표·모달 + 케이스 시드) 후 `/ui-explore` 절차\n"
     "- 페이지 구조를 모름 → `snapshot`(트리) 또는 `generate_scenario`(작성 키트)")
 
 # Every test flow must end with a saved report.
@@ -122,3 +124,49 @@ def ui_sync(name: str, url: str = "") -> str:
             f"동의를 받아 `save_scenario(name, steps, overwrite=True)`로 갱신한다.\n"
             f"5. 갱신했다면 `run_scenario`로 재실행해 green을 확인하고 리포트를 남긴다.\n\n"
             f"시나리오 이름: {name}")
+
+
+@prompt(name="ui-explore",
+        description="화면을 분석해 테스트케이스를 직접 도출→목록 승인→실행→리포트까지 수행한다")
+def ui_explore(url: str, focus: str = "", mode: str = "ask") -> str:
+    """Analyze → design cases → (approve) → run → report.
+
+    The server cannot design cases (no LLM); it supplies the constraint-derived
+    "case seeds" and this prompt makes the host LLM do the designing, in the
+    order a QA engineer would — and stop for approval before anything runs.
+    """
+    focus_line = f"\n집중할 영역/목적: {focus}" if focus else ""
+    approve = (
+        "**사용자에게 케이스 목록을 보여주고 승인(또는 수정/제외 요청)을 받기 전에는 어떤 "
+        "케이스도 실행하지 마.** 승인이 오면 그 범위만 실행해."
+        if mode != "auto" else
+        "mode=auto: 승인 대기 없이 진행하되, 목록은 먼저 출력하고 되돌릴 수 없는 동작"
+        "(결제·삭제·발송)은 반드시 제외해.")
+    return (
+        f"{_only()}{_MATRIX}\n\n"
+        f"다음 페이지를 **직접 분석해서 테스트케이스를 도출**하고 검증해줘. 대상: {url}{focus_line}\n\n"
+        "절차:\n"
+        f"1. `analyze_page('{url}')`로 화면을 분석한다(읽기 전용). 구조가 복잡하면 "
+        "`screenshot`/`snapshot`도 본다. iframe이 있으면 `switch_frame` 후 다시 분석한다.\n"
+        "2. 결과의 `case_seeds`를 출발점으로 **케이스 목록**을 만든다. 시드는 실행 가능한 "
+        "스텝이 아니라 '이 제약을 어기면 어떻게 되나'라는 질문이다 — 구체적 입력값과 "
+        "기대결과를 네가 정한다. 시드에 없는 것도 화면 문구·제목·표를 보고 추가한다"
+        "(핵심 사용자 흐름은 정상 경로 먼저). 분류: happy_path · required · format · "
+        "boundary · state · navigation · health.\n"
+        "   - 표 열: ID · 분류 · 우선순위 · 입력(구체값) · 기대결과 · 근거(화면 문구/제약)\n"
+        "   - 기대결과는 **페이지가 실제로 보여주는 문구·제약에 근거**해야 한다. 오류 문구를 "
+        "모르면 추측하지 말고 '관찰 후 확정'으로 표시하고, 먼저 한 번 입력해 보고 `snapshot`으로 "
+        "실제 문구를 읽은 다음 단언한다.\n"
+        "   - 부정 케이스(필수 누락·형식 오류)는 '거부되고 안내가 보임'이 **통과** 기준이다.\n"
+        "   - 비밀번호 등은 `${ENV_VAR}`로만 쓴다. 결제·삭제·메일/문자 발송처럼 되돌릴 수 없는 "
+        "동작은 목록에 넣지 않거나 '사용자 확인 필요'로 표시한다.\n"
+        f"3. {approve}\n"
+        "4. 케이스마다 스텝을 구성한다 — 스텝의 `tag`에 케이스 ID(예: TC-03), `priority`에 "
+        "우선순위를 넣고, **케이스끼리 상태가 섞이지 않게** 각 케이스 앞에 `navigate`(필요하면 "
+        "`reset_session`)로 초기화한다. `validate_scenario`로 점검한 뒤 "
+        "`run_scenario(continue_on_fail=True, report_format='all')`로 실행한다.\n"
+        "5. 결과를 케이스 ID 기준으로 요약한다: 통과/실패, 실패는 **앱 결함인지 / 내 기대가 "
+        "틀렸는지 / 셀렉터 문제인지** 구분하고 근거(콘솔·네트워크·스크린샷)를 붙인다. 앱 결함 "
+        "의심은 재현 단계를 적는다.\n"
+        "6. 통과한 케이스는 `save_scenario`로 저장할지 제안한다(다음엔 CLI로 회귀 실행 가능).\n"
+        f"{_FINISH}")

@@ -231,7 +231,7 @@ Claude 입력창에 `/`를 치면 아래 명령이 뜬다. **ui-blackbox 도구�
 
 ---
 
-## 🧰 MCP Tools (31)
+## 🧰 MCP Tools (32)
 
 | 그룹 | Tool |
 |---|---|

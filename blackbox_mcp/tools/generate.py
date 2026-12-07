@@ -70,6 +70,10 @@ _STEP_SCHEMA = {
 def _suggest_selector(el: dict) -> str:
     if el.get("testid"):
         return f"testid={el['testid']}"
+    if el.get("tag") == "input" and (el.get("type") or "").lower() == "file":
+        # <input type=file> exposes NO ARIA role (measured on Chromium: role=textbox
+        # matches 0), so a role-based suggestion would never find it.
+        return f"css=#{el['id']}" if el.get("id") else "css=input[type=file]"
     role = el.get("role") or _TAG_ROLE.get(el.get("tag") or "")
     if el.get("tag") == "input" and not el.get("role"):
         # Derive from type; unknown/hidden types keep textbox as a sane default.

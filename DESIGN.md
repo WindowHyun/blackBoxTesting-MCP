@@ -414,6 +414,30 @@ SM-01~04와 함께(또는 직후) 구현한다.
   `save_scenario`는 저장은 하되 결과에 `validation`을 동봉한다. `SPECS`는 `runner.
   _dispatch_resolved`의 분기와 1:1이어야 하며 `tests/test_schema.py`가 양방향으로 감시한다.
 
+### 5.4.1 화면 분석 → 테스트케이스 도출 (`analyze_page`, `/ui-explore`)
+`generate_scenario`는 조작 가능한 요소 목록만 주므로 "무엇을 테스트할지"는 전적으로
+사용자 지시에 의존했다. 테스터는 화면이 **선언한 제약**(required·type·pattern·min/max/
+maxlength·select 옵션·accept)과 구조(링크·표·모달·iframe)에서 케이스를 도출한다.
+- `analyze_page(url?)`: **읽기 전용**(입력·클릭·제출 없음). 필드 **값은 읽지 않는다**
+  (hidden CSRF 토큰·사용자가 입력한 값이 반환되지 않음 — 테스트로 고정). 현재 프레임
+  기준(iframe은 `switch_frame` 후 재호출), open shadow root 미탐색. `<form>` 밖 입력은
+  pseudo-form(`pseudo: true`)으로 묶어 같은 규칙을 적용.
+- `testing/casegen.derive_case_seeds`(순수 함수): 제약 → **케이스 시드**
+  (`{id, category, priority, title, hint, selector?, examples?}`). 분류는
+  happy_path·required·format·boundary·state·navigation·health. 로그인 폼(비밀번호 1개,
+  필드 ≤3)에는 "잘못된 자격증명", 그 외 비밀번호 폼에는 "비밀번호 정책 위반"을 낸다.
+  자유 입력 필드의 특수문자 케이스는 폼당 1개로 집약, 최대 60개(중요도순).
+- **시드는 실행 가능한 스텝이 아니다** — 서버는 유효한 입력값도 앱의 오류 문구도 모른다.
+  구체값·기대결과는 호스트 LLM이 정하고, 기대결과는 **실제 화면 문구에 근거**(관찰 후
+  단언)해야 한다.
+- `/ui-explore`(url, focus, mode): 분석 → 케이스 표(ID·분류·우선순위·입력·기대결과·근거)
+  → **사용자 승인 전 실행 금지**(`mode=auto`는 승인 생략, 되돌릴 수 없는 동작은 항상 제외)
+  → 케이스 ID를 스텝 `tag`에 넣어 `validate_scenario` → `run_scenario` → 결과 요약
+  (앱 결함/기대 오류/셀렉터 문제 구분) → `save_scenario` 제안.
+- 실측(Playwright, Chromium): `<input type=file>`은 ARIA role이 없어 `role=textbox`
+  셀렉터가 0건 매칭 → `_suggest_selector`가 `css=#id`/`css=input[type=file]`로 대체
+  (`generate_scenario`의 기존 결함도 함께 수정). date/time/color는 textbox로 매칭됨.
+
 ### 5.5 라이브러리 (SL)
 | Tool | 시그니처 | 우선순위 |
 |---|---|---|

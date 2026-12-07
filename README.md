@@ -224,6 +224,7 @@ the request.
 | `/ui-login` | task, url | **Switch to real Chrome (persistent login)** then test a site that needs auth |
 | `/ui-generate` | description, url, name | Analyze a page → generate & save a reusable scenario |
 | `/ui-sync` | name, url | Change detection: diff a saved scenario against the current page, update & re-run |
+| **`/ui-explore`** | url, focus, mode | **Analyze the screen → derive test cases → show the list for approval → run → report** (`mode=auto` skips the approval wait but still excludes irreversible actions) |
 
 Example: `/ui-test` → `open example.com, click the login button, take a screenshot`
 
@@ -235,7 +236,7 @@ Example: `/ui-test` → `open example.com, click the login button, take a screen
 
 ---
 
-## 🧰 MCP Tools (31)
+## 🧰 MCP Tools (32)
 
 | Group | Tools |
 |---|---|
@@ -246,6 +247,7 @@ Example: `/ui-test` → `open example.com, click the login button, take a screen
 | Auth state | `save_state` · `load_state` · `list_states` — export login (cookies+localStorage) once, reuse headless/in CI, swap roles |
 | Network mock | `mock_route` · `unmock_route` — deterministic offline responses for flaky/unbuilt APIs |
 | Scenario & report | `run_scenario` (incl. `trace_on_failure`) · `generate_scenario` · `save_report` |
+| **Analyze → cases** | `analyze_page` — read-only scan of form constraints (required/type/pattern/min·max/maxlength/select options), headings, links, tables, modals, iframes, load-time errors → returns **case seeds** (happy path · required · format · boundary · state · navigation · health) |
 | Library | `save_scenario` · `load_scenario` · `list_scenarios` · `validate_scenario` — lint steps (typo'd keys, wrong types, unset `${VAR}`) without running them |
 
 ### 🎯 무엇을 잡고 무엇을 놓치는가
