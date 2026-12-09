@@ -272,7 +272,7 @@ def calendar() -> None:
     c.check("element_visible", cell(prev.replace(day=1)))   # first day of that month is shown
     c.click("다음 달", 2)
     c.check("text_visible", nl)
-    c.check("text_hidden", pl)
+    c.check("text_hidden", cur)                          # two steps forward → current month is gone
     c.click("이전 달")
     c.check("text_visible", cur)
     c.check("element_visible", "[aria-current=date]")       # today is back in view
@@ -500,7 +500,8 @@ def settings(fixtures: Path) -> None:
     c.check("text_visible", "남은 횟수 4")
     c.keypad("1234")
     c.check("text_hidden", "PIN을 입력해 주세요")
-    c.check("text_visible", "생리 1일째")
+    c.click("설정")                                      # the content sits behind the lock in the DOM,
+    c.check("text_visible", "위험 구역")                 # so only a working click proves it is unlocked
     write("cc_settings", c)
 
 

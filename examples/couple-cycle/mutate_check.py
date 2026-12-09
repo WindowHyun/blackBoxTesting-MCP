@@ -14,7 +14,8 @@ header card that never changes). For every assert step this script:
 Causes that are navigations/reloads are skipped (a persistence check legitimately survives
 "no reload" — the state is simply still there).
 
-Usage:  python mutate_check.py [SCENARIO_DIR] [name ...]      (default: all cc_*.json)
+Usage:  python mutate_check.py [SCENARIO_DIR] [name | name#step ...]   (default: all cc_*.json)
+        name#step re-checks only that assertion (1-based step number) — handy for survivors.
 Each mutant replays a prefix in a real browser (~seconds); the whole suite takes minutes.
 """
 from __future__ import annotations
@@ -44,11 +45,11 @@ def candidates(steps: list[dict], i: int) -> list[int] | None:
     return out or None
 
 
-async def check(path: Path) -> list[dict]:
+async def check(path: Path, only: set[int] | None = None) -> list[dict]:
     steps = json.loads(path.read_text(encoding="utf-8"))["steps"]
     out: list[dict] = []
     for i, step in enumerate(steps):
-        if step.get("action") not in ("assert", "assert_"):
+        if step.get("action") not in ("assert", "assert_") or (only and i + 1 not in only):
             continue
         row = {"scenario": path.stem, "step": i + 1, "tag": step.get("tag"),
                "assert": f"{step['kind']} {step['target']!r} {step.get('expected', '')!r}".strip(),
@@ -70,12 +71,19 @@ async def check(path: Path) -> list[dict]:
 async def main() -> None:
     args = sys.argv[1:]
     d = Path(args[0]) if args and Path(args[0]).is_dir() else Path.home() / "ui-blackbox" / "scenarios"
-    names = [a for a in args if not Path(a).is_dir()]
-    files = [d / f"{n}.json" for n in names] or sorted(d.glob("cc_*.json"))
+    wanted: dict[str, set[int]] = {}
+    for a in args:
+        if Path(a).is_dir():
+            continue
+        name, _, step = a.partition("#")
+        wanted.setdefault(name, set())
+        if step:
+            wanted[name].add(int(step))
+    files = [d / f"{n}.json" for n in wanted] or sorted(d.glob("cc_*.json"))
     rows: list[dict] = []
     for f in files:
         print(f"== {f.stem}", flush=True)
-        rows += await check(f)
+        rows += await check(f, wanted.get(f.stem) or None)
     survivors = [r for r in rows if r["verdict"] == "survived"]
     print(f"\nassertions: {len(rows)} · killed {sum(r['verdict'] == 'killed' for r in rows)} · "
           f"survived {len(survivors)} · skipped {sum(r['verdict'] == 'skipped' for r in rows)}")
