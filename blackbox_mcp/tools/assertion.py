@@ -19,7 +19,7 @@ import asyncio
 
 from ..browser import get_session
 from ..browser.locator import resolve, resolve_count_population
-from ..testing.secrets import mask_value
+from ..testing.secrets import is_sensitive_name, mask_value
 from ._registry import tool
 from .interact import _is_credential_field
 
@@ -75,8 +75,11 @@ async def _element_check(root, kind: str, target: str, expected) -> tuple[bool, 
             text = await el.inner_text(timeout=_PROBE_MS)
             return _norm(text) == _norm(expected), text.strip()[:200], False
         if kind == "value_is":
-            # A password field's value must not reach the report in clear.
-            secret = await _is_credential_field(loc)
+            # A credential field's value must not reach the report in clear:
+            # judged by the ELEMENT (type=password / autocomplete) AND by how the
+            # target is named (#otp, [name=api_token] on a plain text input) — the
+            # same two signals interact uses when it echoes what it typed.
+            secret = await _is_credential_field(loc) or is_sensitive_name(target)
             value = await el.input_value(timeout=_PROBE_MS)
             shown: object = mask_value(value) if secret else value
             return value == str(expected), shown, secret
@@ -84,9 +87,19 @@ async def _element_check(root, kind: str, target: str, expected) -> tuple[bool, 
             name, sep, want = str(expected).partition("=")
             name = name.strip()
             got = await el.get_attribute(name, timeout=_PROBE_MS)
+            # A credential-named attribute (data-token=…), or a credential field's
+            # `value` attribute. Other attributes of a password input — type,
+            # placeholder — are not secret, so they stay readable.
+            secret = is_sensitive_name(name) or (
+                name.lower() == "value"
+                and (is_sensitive_name(target) or await _is_credential_field(loc)))
+            if got is None:
+                shown = "(없음)"
+            else:
+                shown = mask_value(got) if secret else got
             if not sep:                                   # presence only
-                return got is not None, (got if got is not None else "(없음)"), False
-            return got == want, (got if got is not None else "(없음)"), False
+                return got is not None, shown, secret and got is not None
+            return got == want, shown, secret and got is not None
     except Exception as e:  # not an input / not checkable / detached mid-probe
         return False, f"검사 불가: {_first_line(e)}", False
     return False, f"unhandled kind {kind}", False   # pragma: no cover

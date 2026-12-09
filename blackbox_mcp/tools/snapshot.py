@@ -15,7 +15,10 @@ Use ``focus`` to scope to a subtree when a page is large.
 """
 from __future__ import annotations
 
+import re
+
 from ..browser import get_session
+from ..testing.secrets import is_sensitive_name, scrub
 from ._registry import tool
 
 # Final safety net against context-blowing snapshots (chars).
@@ -27,7 +30,11 @@ _DOM_OUTLINE_JS = """
   const TAGS = new Set(['h1','h2','h3','h4','h5','h6','button','a','input','select',
     'textarea','nav','main','header','footer','form','label','section','article','li','img']);
   const lines = []; let count = 0;
-  const txt = (e) => (e.getAttribute('aria-label') || e.value || e.textContent ||
+  // A password input's value is never printed (the element is ground truth, no name
+  // guessing needed) — the snapshot goes straight into the model's context. Nor is a
+  // hidden input's (CSRF tokens): nobody sees it on screen, so it is noise at best.
+  const val = (e) => (e.type === 'password' || e.type === 'hidden' ? '' : e.value);
+  const txt = (e) => (e.getAttribute('aria-label') || val(e) || e.textContent ||
     e.getAttribute('alt') || '').trim().replace(/\\s+/g, ' ').slice(0, 50);
   function walk(node, depth) {
     if (count >= maxNodes) return;
@@ -49,6 +56,23 @@ _DOM_OUTLINE_JS = """
 """
 
 
+# a11y mode prints a field's CURRENT value: `- textbox "비밀번호": hunter2`. A role/name
+# is all the YAML offers (no input type), so a credential-named field is masked by name,
+# the same signal interact uses.
+_A11Y_FIELD_VALUE = re.compile(
+    r'^(\s*-\s+(?:textbox|searchbox|combobox|spinbutton)\s+"([^"]*)"[^:\n]*:\s+)(.+)$',
+    re.MULTILINE)
+
+
+def _protect(text: str) -> str:
+    """Keep credentials out of what the model reads back: a credential-named
+    field's value is masked, and any resolved ${VAR} secret still showing (any
+    field, any mode) is swapped back for its placeholder."""
+    text = _A11Y_FIELD_VALUE.sub(
+        lambda m: m.group(1) + "***" if is_sensitive_name(m.group(2)) else m.group(0), text)
+    return scrub(text)
+
+
 @tool(description="Return a textual snapshot of the page. mode='a11y' yields the "
                   "ARIA (accessibility) tree as YAML; mode='dom' a brief outline. "
                   "focus=<css> scopes to a subtree; depth=<n> trims deep trees.")
@@ -68,6 +92,7 @@ async def snapshot(mode: str = "a11y", focus: str | None = None,
     else:
         text = await target.aria_snapshot()
 
+    text = _protect(text)
     if len(text) > _MAX_CHARS:
         text = text[:_MAX_CHARS] + (
             f"\n... [truncated at {_MAX_CHARS} chars — narrow with focus= or depth=]"

@@ -30,16 +30,28 @@ _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _MIN_SCRUBBABLE = 6
 _warned_short: set[str] = set()
 
-# Substring keywords (field names, selectors, env-var names) that mark a value
-# as sensitive. Short tokens ("pw", "otp", "pin") are matched as whole words to
-# avoid false hits inside ordinary words.
+# Keywords (field names, selectors, env-var names, query/JSON keys) that mark a
+# value as sensitive. Matching runs on a COMPACT form of the name — lower-cased
+# with "-", "_" and spaces removed — so "api-key", "X_Api_Key" and "apiKey" all
+# hit the one needle "apikey". Short tokens ("pw", "otp", "pin") are matched as
+# whole words to avoid false hits inside ordinary words ("shipping", "classname").
 _SENSITIVE_SUBSTR = {"password", "passwd", "pwd", "token", "secret",
-                     "credential", "apikey", "api_key", "auth"}
-_SENSITIVE_TOKENS = {"pw", "otp", "pin", "pass"}
+                     "credential", "apikey", "auth",
+                     # Header/param spellings that carry a credential but contain
+                     # none of the words above (found by the P0 review probe).
+                     "accesskey", "privatekey", "sessionid", "sessid", "jwt",
+                     "bearer", "passcode", "pincode", "cardnumber", "cvv", "cvc",
+                     "signature"}
+_SENSITIVE_TOKENS = {"pw", "otp", "pin", "pass", "ssn"}
+# Names too short/ambiguous to match inside a longer one ("key" ⊂ "keyboard",
+# "sort_key"): sensitive only when they ARE the whole name — e.g. `?key=AIza…`
+# or `{"session": …}`.
+_SENSITIVE_EXACT = {"key", "session", "sess", "sid", "sig"}
 # Korean field/selector names commonly used for credentials.
 _SENSITIVE_KO = ("비밀번호", "패스워드", "암호", "인증번호")
 
 _TOKEN_SPLIT = re.compile(r"[^a-z0-9]+")
+_SEPARATORS = re.compile(r"[\s_\-]+")
 
 # Resolved values of sensitive ${VAR}s substituted during this process —
 # value → placeholder, used by scrub() to clean derived text before reporting.
@@ -51,7 +63,10 @@ def is_sensitive_name(name: str) -> bool:
     if not name:
         return False
     low = str(name).lower()
-    if any(k in low for k in _SENSITIVE_SUBSTR):
+    compact = _SEPARATORS.sub("", low)
+    if compact in _SENSITIVE_EXACT:
+        return True
+    if any(k in compact for k in _SENSITIVE_SUBSTR):
         return True
     if any(k in str(name) for k in _SENSITIVE_KO):
         return True
@@ -175,35 +190,110 @@ def mask_step(step: dict, *, sensitive_value: bool = False) -> dict:
 # ── request URL / body redaction ─────────────────────────────────────────
 # A login POST body or a ?token= query is exactly what a request assertion
 # looks at — and exactly what must not be copied into a report in clear.
+#
+# Redaction is by NAME (a credential-named key/param), never by guessing at
+# values, and it rewrites only what it masks: a URL or body with nothing
+# sensitive in it is shown exactly as sent, so the evidence stays readable.
 _BODY_MAX_SHOWN = 300
+_MASK = "***"
 
 
 def _redact_json(obj):
+    """Mask the value of every credential-named key — the WHOLE value, so a
+    sensitive key holding an object/array (``{"credentials": {"password": …}}``,
+    ``{"tokens": ["a", "b"]}``) is masked too. Empty values (null, "", 0, [])
+    stay visible: "the password was sent empty" is evidence, not a secret."""
     if isinstance(obj, dict):
-        return {k: ("***" if is_sensitive_name(str(k)) and not isinstance(v, (dict, list))
-                    else _redact_json(v)) for k, v in obj.items()}
+        return {k: (_MASK if is_sensitive_name(str(k)) and v else _redact_json(v))
+                for k, v in obj.items()}
     if isinstance(obj, list):
         return [_redact_json(v) for v in obj]
+    if isinstance(obj, str) and any(c in obj for c in ":=<"):
+        # A string can itself carry a document — the usual GraphQL transport is
+        # {"query": "mutation { login(password: \"x\") … }"}.
+        return _redact_text(obj)
     return obj
 
 
+def _mask_pairs(qs: str) -> str:
+    """``a=1&token=x`` → ``a=1&token=***`` — byte-preserving except the values
+    of credential-named pairs (so unrelated encoding is not rewritten)."""
+    from urllib.parse import unquote_plus
+    out = []
+    for seg in qs.split("&"):
+        k, eq, v = seg.partition("=")
+        out.append(f"{k}={_MASK}" if eq and v and is_sensitive_name(unquote_plus(k)) else seg)
+    return "&".join(out)
+
+
+_PATH_PARAM = re.compile(r";([^;/?#=]+)=([^;/?#]*)")      # ;jsessionid=… (servlet path params)
+
+
+def _mask_path_params(path: str) -> str:
+    return _PATH_PARAM.sub(
+        lambda m: f";{m.group(1)}={_MASK}"
+        if m.group(2) and is_sensitive_name(m.group(1)) else m.group(0), path)
+
+
 def redact_url(url: str) -> str:
-    """Mask the values of credential-named query parameters, then scrub()."""
-    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+    """Mask credentials in a URL, then scrub(): the password in ``user:pass@``,
+    credential-named query parameters, ``;jsessionid=``-style path parameters,
+    and credential-named pairs in the fragment (OAuth implicit flow returns
+    ``#access_token=…``; hash routers use ``#/reset?token=…``)."""
+    from urllib.parse import urlsplit, urlunsplit
     try:
         parts = urlsplit(url)
-        if parts.query:
-            pairs = [(k, "***" if is_sensitive_name(k) and v else v)
-                     for k, v in parse_qsl(parts.query, keep_blank_values=True)]
-            url = urlunsplit(parts._replace(query=urlencode(pairs, safe="*")))
+        netloc = parts.netloc
+        if "@" in netloc:
+            userinfo, _, hostport = netloc.rpartition("@")
+            user, colon, pw = userinfo.partition(":")
+            if colon and pw:
+                netloc = f"{user}:{_MASK}@{hostport}"
+        url = urlunsplit(parts._replace(
+            netloc=netloc,
+            path=_mask_path_params(parts.path),
+            query=_mask_pairs(parts.query) if parts.query else parts.query,
+            fragment=_mask_pairs(parts.fragment) if "=" in parts.fragment else parts.fragment))
     except Exception:
         pass
     return scrub(url)
 
 
+# Free-text bodies (multipart, XML, GraphQL, truncated JSON, key=value lines).
+# `name<sep>value` with the name tested by is_sensitive_name — so GraphQL's
+# `login(password: "x")`, JSON cut off at the 4000-char capture limit
+# (`"password":"x"` still visible), and `password=x` lines are all masked.
+_KV = re.compile(
+    r"""(["']?)([A-Za-z0-9_.\-]{1,64})\1(\s*[:=]\s*)"""
+    r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;&)}\]"']+)""")
+_MULTIPART = re.compile(
+    r"""(Content-Disposition:[^\r\n]*?\bname="([^"]*)"[^\r\n]*\r?\n"""
+    r"""(?:[^\r\n]+\r?\n)*\r?\n)(.*?)(?=\r?\n--)""", re.IGNORECASE | re.DOTALL)
+_XML_ELEM = re.compile(r"<([A-Za-z_][\w:.\-]*)((?:\s[^<>]*)?)>([^<>]+)</\1\s*>")
+
+
+def _kv_sub(m: re.Match) -> str:
+    quote, name, sep, val = m.groups()
+    if not is_sensitive_name(name) or val in ('""', "''"):
+        return m.group(0)
+    q = val[0] if val[0] in "\"'" else ""
+    return f"{quote}{name}{quote}{sep}{q}{_MASK}{q}"
+
+
+def _redact_text(text: str) -> str:
+    text = _MULTIPART.sub(
+        lambda m: m.group(1) + _MASK if is_sensitive_name(m.group(2)) and m.group(3).strip()
+        else m.group(0), text)
+    text = _XML_ELEM.sub(
+        lambda m: f"<{m.group(1)}{m.group(2)}>{_MASK}</{m.group(1)}>"
+        if is_sensitive_name(m.group(1)) and m.group(3).strip() else m.group(0), text)
+    return _KV.sub(_kv_sub, text)
+
+
 def redact_body(body: str | None, limit: int = _BODY_MAX_SHOWN) -> str | None:
     """A request body made safe to show: credential-named JSON keys / form
-    fields masked, resolved ${VAR} secrets scrubbed, length capped."""
+    fields / multipart parts / XML elements / ``key: value`` pairs masked,
+    resolved ${VAR} secrets scrubbed, length capped."""
     if not body:
         return body
     import json
@@ -216,9 +306,10 @@ def redact_body(body: str | None, limit: int = _BODY_MAX_SHOWN) -> str | None:
             try:
                 pairs = parse_qsl(body, keep_blank_values=True)
                 if pairs:
-                    text = urlencode([(k, "***" if is_sensitive_name(k) and v else v)
+                    text = urlencode([(k, _MASK if is_sensitive_name(k) and v else v)
                                       for k, v in pairs], safe="*")
             except Exception:
                 pass
+        text = _redact_text(text)
     text = scrub(text)
     return text if len(text) <= limit else text[:limit] + f"…(+{len(text) - limit}자)"

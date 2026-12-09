@@ -89,6 +89,37 @@ async def test_expected_required_is_reported(page):
         assert not ok and "expected가 필요" in r["actual"]
 
 
+async def test_value_is_masks_by_target_name_not_only_by_input_type(page):
+    """interact masks a credential-NAMED field even when it is type=text; the
+    assertion on the same field must not echo the value (or the expectation) in
+    clear — review H5."""
+    ok, r = await _ok("value_is", "#otp", "482913-otp")
+    assert ok and r["actual"] == "***" and r["expected"] == "***" and r["sensitive"] is True
+    ok, r = await _ok("value_is", "#otp", "000000")
+    assert not ok and "482913" not in str(r) and "000000" not in str(r)
+
+
+async def test_attribute_masks_credential_named_attributes_only(page):
+    ok, r = await _ok("attribute", "#plain", "data-token=tok-abc-123456")
+    assert ok and r["actual"] == "***" and r["expected"] == "***" and r["sensitive"] is True
+    ok, r = await _ok("attribute", "#plain", "data-token=nope")
+    assert not ok and "tok-abc" not in str(r)
+    ok, r = await _ok("attribute", "#plain", "data-token")                 # presence form
+    assert ok and r["actual"] == "***"
+    # an ordinary attribute of an ordinary field stays readable evidence …
+    ok, r = await _ok("attribute", "#plain", "placeholder=note")
+    assert ok and r["actual"] == "note" and "sensitive" not in r
+    # … and so does the `type` of a PASSWORD input (only its value is secret)
+    ok, r = await _ok("attribute", "#pw", "type=password")
+    assert ok and r["actual"] == "password" and "sensitive" not in r
+    # the value attribute of a credential field is secret
+    ok, r = await _ok("attribute", "#pw", "value=hunter2-pass")
+    assert ok and r["actual"] == "***" and "hunter2" not in str(r)
+    # an absent credential-named attribute is not a secret: say so
+    ok, r = await _ok("attribute", "#name", "data-secret")
+    assert not ok and r["actual"] == "(없음)" and "sensitive" not in r
+
+
 async def test_password_value_is_masked_in_the_result(page):
     ok, r = await _ok("value_is", "#pw", "hunter2-pass")
     assert ok
