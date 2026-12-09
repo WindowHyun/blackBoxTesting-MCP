@@ -101,5 +101,10 @@ GitHub Release 발행 또는 Actions `Release → Run workflow`).
 - `secrets.scrub`은 긴 값부터 치환(부분문자열 secret 잔여 노출 방지). HTML 리포트 스크린샷 임베드는 report_dir 하위 경로만.
 - `ai_reason`/`ai_suggestion`은 러너에선 **규칙 기반**(리포트 각주로 명시) — 대화형(Claude)에선 호스트 LLM이 보강. 필드명은 스키마(DESIGN §6.1)라 유지.
 - 서버는 **단일 테넌트**(프로세스당 세션 1개·전역 recorder). 병렬은 CLI 프로세스 분리로만. 공유 서버는 스코프 밖(아키텍처 재작업 필요).
+- **모델에게 되돌아가는 텍스트도 비밀을 새로 만든다**: `aria_snapshot`은 입력 필드의 현재 값을(비밀번호 포함) 그대로 찍는다 →
+  `snapshot`은 `scrub` + 자격증명 이름 필드 마스킹 + dom의 password/hidden 값 생략. 새 "페이지 텍스트를 읽어 돌려주는" 도구는 같은 처리를 할 것
+  (아직 `get_console_logs`·`get_network_errors`·`get_dialogs`·`list_tabs`는 `scrub`하지 않는다 — 알려진 갭, 레지스트리 단일 지점 처리가 후속안).
+- 마스킹 어휘는 `secrets.is_sensitive_name`(하이픈/언더스코어 무시) 한 곳 — URL/바디 마스킹(`redact_url`/`redact_body`)은 키 이름 기반이며 객체/배열 값·프래그먼트·multipart·XML·텍스트까지 덮는다(`tests/test_redaction.py`가 누수 케이스+네거티브 컨트롤을 고정).
+- flaky 이력 키는 `report._step_key`(index+action+대상 지문) — index만 쓰면 스텝 삽입 시 이웃 스텝의 이력이 합쳐진다. 지문엔 **값(value/expected)을 넣지 않는다**.
 - CI 레인(`.github/workflows/ci.yml`): lint(ruff·mypy) · unit(3 OS, 브라우저 없음) · browser(3 OS, 실 Chromium). browser의 Windows/macOS는 `experimental: true`(`continue-on-error`) — green 이력이 쌓이면 matrix에서 false로 올려 게이트화. 로컬에서 검증 불가(워크플로 YAML 문법만 확인됨).
 - 린트 게이트: `ruff check blackbox_mcp`·`mypy blackbox_mcp` 둘 다 CI 차단(현재 clean). 세션의 Playwright 속성은 `Any`로 타입(옵셔널-init — 생존은 `is_alive()`가 런타임 보장). mypy 메이저는 pyproject에서 `<2` 캡.

@@ -362,8 +362,13 @@ API:
     compact-JSON + URL-디코드 형태에 대해 검사 → `"qty":2`, `name=홍길동` 모두 매칭).
     `count=N`은 정확히 N건, `count=0`은 "전송되지 않음"(예: 검증 실패한 폼은 POST하면 안 됨)이며
     요청이 늦게 올 수 있으므로 `timeout_ms` 예산을 **끝까지** 기다린 뒤 판정. 그 외는 통과 즉시 반환.
-  - **자격증명 보호:** 결과/리포트에 나가는 URL·바디는 `redact_url`/`redact_body`(자격증명 이름의
-    쿼리·JSON·폼 키 → `***`, 해석된 `${VAR}`는 scrub, 300자 캡)를 거친다. 매칭 자체는 원문 기준.
+  - **자격증명 보호:** 결과/리포트에 나가는 URL·바디는 `redact_url`/`redact_body`를 거친다 —
+    자격증명 **이름**의 쿼리·프래그먼트(`#access_token=`)·`;jsessionid=` 경로 파라미터·`user:pass@`,
+    JSON 키(값이 객체/배열이어도 통째로)·폼·multipart 파트·XML 요소·`name: value` 텍스트(GraphQL
+    인라인 리터럴, 4000자에서 잘린 JSON 포함) → `***`; 해석된 `${VAR}`는 scrub; 300자 캡. 마스킹할 게
+    없으면 원문 그대로(인코딩 재작성 없음). 이름 판정은 `secrets.is_sensitive_name`(하이픈/언더스코어
+    무시: `x-api-key`·`session_id`·`jwt`…, 모호한 `key`/`session`/`sid`는 **이름 전체**일 때만).
+    매칭 자체는 원문 기준.
 - **set_viewport (CT-13):** 반응형/모바일 검증. 정확히 한 모드 — `width`+`height`(리사이즈, 모든
   브라우저 모드 가능) · `device="iPhone 13"`(Playwright 디바이스 디스크립터: UA·viewport·DPR·
   touch·is_mobile) · `reset=True`. `device="list"`는 이름 목록, 오타는 `did_you_mean`.
@@ -945,6 +950,22 @@ dict(`cookies`,`origins`)를 반환하고 `new_context(storage_state=<dict>)`가
 - `BrowserContext.route(url, handler)` · `unroute(url)` · `unroute_all(behavior=)` ·
   `Route.fulfill(status=, body=, content_type=, json=, headers=)` — 시그니처
   인스펙션+실측(모킹 도큐먼트 네비게이션·fetch) ✅
+
+**코드 리뷰(2026-12)에서 실측한 사실** — 구현이 여기에 맞춰져 있음
+- `aria_snapshot()`은 입력 필드의 **현재 값**을 그대로 출력한다 — `<input type=password>`도
+  `- textbox "비밀번호": <평문>`(Chromium AX 트리는 마스킹하지 않음, 실측). `dom` 개요 JS가 찍던
+  `e.value`도 같다 → `${VAR}`로 입력한 비밀번호가 `snapshot`으로 모델 컨텍스트에 되돌아왔다.
+  대응: 최종 텍스트에 `scrub()`, a11y는 자격증명 이름의 필드 값을 `***`, dom은 password/hidden의
+  value를 출력하지 않음(`tools/snapshot.py`) ✅
+- Chromium은 http(s) URL의 `\`를 `/`로 정규화한다(`http://evil.test\@good.test/` →
+  `http://evil.test/@good.test/`, WHATWG special-scheme 규칙) — Python `urlsplit`은 호스트를
+  `good.test`로 읽는다 → `guard.check_url`이 사전 검사 전에 같은 정규화를 한다(route 백스톱은
+  정규화된 URL을 보므로 원래도 막았음) ✅
+- `view-source:file:///…` 이동은 중단(abort)된다 → `ALLOW_FILE_URLS=false` 우회 경로 아님 ✅
+- `ALLOWED_HOSTS`만 설정하면 `file:///`이 열린 채다(실측) → `doctor`/`status`가 경고 ✅
+- 요청 로그의 `post_data`는 4000자에서 잘린다 → 긴 JSON 로그인 바디는 JSON 파싱에 실패하고, 구조
+  기반 마스킹만으로는 그대로 새어 나간다. 그래서 `redact_body`는 비-JSON 경로에 텍스트 스윕
+  (`name: value`/`name=value`, multipart 파트, XML 요소)을 적용한다 ✅
 
 **MCP Prompts** — `@mcp.prompt(name=, description=)` 데코레이터, 문자열 인자 → 문자열
 반환이 user 메시지로 직렬화, 인자는 클라이언트에 `PromptArgument`로 노출 ✅

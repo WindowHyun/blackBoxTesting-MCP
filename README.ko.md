@@ -220,6 +220,7 @@ Claude 입력창에 `/`를 치면 아래 명령이 뜬다. **ui-blackbox 도구�
 | `/ui-login` | task, url | **실제 크롬(로그인 유지)으로 전환** 후 로그인 필요한 사이트 테스트 |
 | `/ui-generate` | description, url, name | 페이지 분석→재사용 시나리오 생성·저장 |
 | `/ui-sync` | name, url | **변경 감지**: 저장 시나리오를 현재 페이지와 대조해 갱신 후 재실행 |
+| `/ui-explore` | url, focus, mode | **화면 분석 → 테스트케이스 도출 → 목록 승인 → 실행 → 리포트** (`mode=auto`는 승인 대기를 건너뛰되 되돌릴 수 없는 동작은 계속 제외) |
 
 예: `/ui-test` → `네이버 열어서 로그인 버튼 클릭하고 스크린샷 찍어줘`
 
@@ -236,10 +237,13 @@ Claude 입력창에 `/`를 치면 아래 명령이 뜬다. **ui-blackbox 도구�
 | 그룹 | Tool |
 |---|---|
 | 코어 | `navigate` · `snapshot`(a11y/dom) · `screenshot` · `interact` · `assert_`(텍스트/URL/개수 **+ 입력값·활성·체크·속성·숨김**, `timeout_ms`로 통과까지 자동 재시도) · `get_console_logs` · `get_network_errors` · **`assert_request`**(페이지가 `POST /api/orders`를 올바른 바디·상태로 *보냈는지*, 혹은 아무것도 안 보냈는지 검증) · `get_requests`(성공 포함 전체 요청 로그, 자격증명 마스킹) · **`check_accessibility`**(현재 페이지 WCAG 2.x 점검 — axe-core: 대비·라벨·이름·ARIA, `pip install "ui-blackbox-mcp[a11y]"`) · **`set_viewport`**(크기 변경 또는 `iPhone 13`/`Pixel 7` 등 기기 에뮬레이션 — 터치·모바일 UA, 로그인 쿠키 유지) |
-| 확장 | `wait` · `switch_frame` · `expect_dialog` · `reset_session` · `use_real_browser` · `dismiss_banners` · `status` |
+| 확장 | `wait` · `switch_frame` · `expect_dialog` · `get_dialogs` · `reset_session` · `use_real_browser` · `dismiss_banners` · `status` |
+| 팝업·탭 | `expect_popup` · `list_tabs` · `switch_tab` — 새 창/탭을 결정적으로 다루고 원래 탭으로 돌아오기 |
+| 파일 | `interact(action="upload")` · `expect_download` — 첨부 업로드, 다운로드 파일명/확장자/크기 검증 |
 | 로그인 상태 | `save_state` · `load_state` · `list_states` — 한 번 로그인한 상태(쿠키+localStorage)를 저장해 headless/CI에서 재사용, 역할 전환 |
 | 네트워크 모킹 | `mock_route` · `unmock_route` — 불안정/미구현 API를 오프라인 응답으로 결정화 |
 | 시나리오·리포트 | `run_scenario`(`trace_on_failure` 포함) · `generate_scenario` · `save_recorded_as_scenario`(방금 대화로 돌린 흐름을 재실행 가능한 시나리오로 저장 — 입력한 비밀번호 등은 `${PASSWORD}` 형태 placeholder로 치환, 평문 저장 안 함) · `save_report` |
+| **화면 분석 → 케이스** | `analyze_page` — 읽기 전용으로 폼 제약(필수·type·pattern·min/max·maxlength·select 옵션), 제목, 링크, 표, 모달, iframe, 로드 시점 오류를 스캔해 **케이스 시드**(정상 경로 · 필수 · 형식 · 경계 · 상태 · 이동 · 건강 점검)를 돌려준다 |
 | 라이브러리 | `save_scenario` · `load_scenario` · `list_scenarios` · `validate_scenario`(실행 없이 스텝 점검 — 필드 오타·타입 오류·미설정 `${VAR}`) |
 
 > **모든 테스트 흐름은 리포트로 끝난다.** 임의 도구 호출(navigate/interact/assert…)은
