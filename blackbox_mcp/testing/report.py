@@ -10,6 +10,7 @@ base64 data URIs for single-file portability.
 from __future__ import annotations
 
 import base64
+import hashlib
 import html
 import json
 import math
@@ -136,16 +137,38 @@ def compute_slow_steps(result: dict) -> list[dict]:
     return out
 
 
+# What a step IS, for history purposes: its action plus the target fields — never
+# a typed/expected VALUE (a secret must not even be hashed into a history file).
+_IDENTITY_KEYS = ("url", "kind", "type", "trigger", "pattern", "name", "device")
+
+
+def _step_key(st: dict) -> str:
+    """History key ``"{n}:{action}:{fingerprint}"``.
+
+    Keyed by index alone, inserting a step shifted every later step onto its
+    neighbour's history — a step that always passed inherited the failures of the
+    one that used to sit at its index and was reported flaky. The fingerprint
+    makes an inserted/edited step start with a clean history instead.
+    """
+    raw = st.get("raw") or {}
+    ident = "|".join(str(x) for x in (
+        st.get("action"), st.get("selector_input"),
+        *(raw.get(k) for k in _IDENTITY_KEYS)))
+    fp = hashlib.sha1(ident.encode("utf-8")).hexdigest()[:6]
+    return f"{st['step']}:{st.get('action')}:{fp}"
+
+
 def _flaky_from_history(history: dict[str, str]) -> list[dict]:
     """Steps whose recent outcomes both passed and failed (or passed only after a
-    retry). ``history`` maps "step:action" → outcome string, newest last:
+    retry). ``history`` maps :func:`_step_key` → outcome string, newest last:
     ``p`` passed · ``f`` failed · ``r`` passed after retry."""
     out: list[dict] = []
     for key, h in history.items():
         mixed = "p" in h.replace("r", "p") and "f" in h
         if not (mixed or "r" in h):
             continue
-        step, _, action = key.partition(":")
+        step, _, rest = key.partition(":")
+        action = rest.partition(":")[0]
         flips = sum(1 for a, b in zip(h, h[1:]) if (a == "f") != (b == "f"))
         out.append({"step": int(step) if step.isdigit() else step, "action": action,
                     "history": h, "runs": len(h), "fails": h.count("f"),
@@ -214,20 +237,21 @@ def compute_regression(result: dict) -> dict:
 
     result["regression"] = {"previous_run": prev_ts, "changed": changed}
 
-    # Per-step outcome history → flaky detection. Keyed "step:action" like the
-    # diff above (same unrelated-baseline guard: prev_hist stays empty then), only
-    # for steps present in THIS run (a removed step's past is not a flake), and
-    # skipped steps record nothing — they never ran.
+    # Per-step outcome history → flaky detection. Keyed by _step_key (index +
+    # action + fingerprint of the step's target, so editing/inserting a step does
+    # not merge two different steps' pasts; same unrelated-baseline guard as the
+    # diff above: prev_hist stays empty then), only for steps present in THIS run
+    # (a removed step's past is not a flake), and skipped steps record nothing —
+    # they never ran.
     new_hist: dict[str, str] = {}
     for st in result.get("steps", []):
+        key = _step_key(st)
         if st.get("skipped"):
-            key = f"{st['step']}:{st.get('action')}"
             if key in prev_hist:
                 new_hist[key] = prev_hist[key]
             continue
         outcome = ("r" if st["passed"] and st.get("retries") else
                    "p" if st["passed"] else "f")
-        key = f"{st['step']}:{st.get('action')}"
         new_hist[key] = (prev_hist.get(key, "") + outcome)[-_HISTORY_WINDOW:]
     result["flaky"] = {"window": max((len(h) for h in new_hist.values()), default=0),
                        "steps": _flaky_from_history(new_hist)}

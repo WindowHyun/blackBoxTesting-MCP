@@ -62,10 +62,12 @@ def test_slow_hints():
 
 # ── flaky history ─────────────────────────────────────────────────────────
 def test_flaky_from_history_classification():
-    out = report._flaky_from_history({"1:navigate": "pppp", "2:assert": "ppfpf",
-                                      "3:interact": "pprp", "4:assert": "ffff"})
+    out = report._flaky_from_history({"1:navigate:aaaaaa": "pppp", "2:assert:bbbbbb": "ppfpf",
+                                      "3:interact:cccccc": "pprp", "4:assert:dddddd": "ffff",
+                                      "5:wait": "pfp"})            # old-format key still parses
     keys = {x["step"] for x in out}
-    assert keys == {2, 3}                      # all-pass / all-fail are not flaky
+    assert keys == {2, 3, 5}                   # all-pass / all-fail are not flaky
+    assert {x["action"] for x in out} == {"assert", "interact", "wait"}
     first = out[0]
     assert first["step"] == 2 and first["flips"] == 3 and first["fails"] == 2
     assert [x for x in out if x["step"] == 3][0]["retried"] == 1
@@ -86,14 +88,14 @@ def test_history_persists_across_runs_and_flags_flake(report_dir):
     steps = {x["step"]: x for x in r3["flaky"]["steps"]}
     assert steps[2]["history"] == "pfp" and steps[1]["history"] == "ppr"
     hist = json.loads((report_dir / "history" / "ins.json").read_text(encoding="utf-8"))
-    assert hist["step_history"]["2:assert"] == "pfp"
+    assert hist["step_history"][report._step_key(_step(2, 5))] == "pfp"
 
 
 def test_history_window_is_capped(report_dir):
     for _ in range(report._HISTORY_WINDOW + 5):
         r = report.compute_regression(_result([_step(1, 5, "navigate"), _step(2, 5)]))
     hist = json.loads((report_dir / "history" / "ins.json").read_text(encoding="utf-8"))
-    assert len(hist["step_history"]["2:assert"]) == report._HISTORY_WINDOW
+    assert len(hist["step_history"][report._step_key(_step(2, 5))]) == report._HISTORY_WINDOW
     assert r["flaky"]["window"] == report._HISTORY_WINDOW
 
 
@@ -103,7 +105,46 @@ def test_unrelated_baseline_contributes_no_history(report_dir):
     r = report.compute_regression(_result([_step(1, 5, "interact"), _step(2, 5, "wait")]))
     assert r["flaky"]["steps"] == []
     hist = json.loads((report_dir / "history" / "ins.json").read_text(encoding="utf-8"))
-    assert hist["step_history"] == {"1:interact": "p", "2:wait": "p"}
+    assert hist["step_history"] == {report._step_key(_step(1, 5, "interact")): "p",
+                                    report._step_key(_step(2, 5, "wait")): "p"}
+
+
+def test_inserting_a_step_does_not_merge_histories(report_dir):
+    """Review H9: history was keyed "index:action", so inserting a step shifted
+    every later step onto its neighbour's history — the new always-passing step
+    inherited #a's failures ("fffp") and the still-failing #a inherited #b's
+    passes ("pppf"): both reported flaky."""
+    def interact(n, sel, passed=True):
+        return _step(n, 5, "interact", passed=passed, selector_input=sel,
+                     raw={"action": "interact", "type": "click", "selector": sel})
+
+    nav = _step(1, 5, "navigate", selector_input=None, raw={"url": "http://x"})
+    for _ in range(3):         # old layout: #a (flaky: always fails), #b (rock solid)
+        report.compute_regression(_result([nav, interact(2, "#a", passed=False),
+                                           interact(3, "#b")]))
+    # a new interact is inserted before #a: #a moves to index 3, #b to index 4
+    r = report.compute_regression(_result([nav, interact(2, "#new"), interact(3, "#a", False),
+                                           interact(4, "#b")]))
+    flaky = {x["step"] for x in r["flaky"]["steps"]}
+    assert flaky == set()                          # nobody inherited a neighbour's past
+    hist = json.loads((report_dir / "history" / "ins.json").read_text(encoding="utf-8"))
+    # only the untouched navigate keeps its 4 outcomes; every step whose index or
+    # target changed starts over (conservative: no flake is ever inherited)
+    assert sorted(len(h) for h in hist["step_history"].values()) == [1, 1, 1, 4]
+
+
+def test_an_unchanged_step_keeps_its_history_when_a_value_changes(report_dir):
+    """The fingerprint is over the target, not the typed value: re-running with a
+    different password must not reset the step's history (and never hashes it)."""
+    def typed(value):
+        return _step(2, 5, "interact", passed=True, selector_input="#pw",
+                     raw={"type": "type", "selector": "#pw", "value": value})
+    nav = _step(1, 5, "navigate", raw={"url": "http://x"})
+    report.compute_regression(_result([nav, typed("one")]))
+    r = report.compute_regression(_result([nav, typed("two")]))
+    hist = json.loads((report_dir / "history" / "ins.json").read_text(encoding="utf-8"))
+    assert [len(h) for h in hist["step_history"].values()] == [2, 2]
+    assert r["flaky"]["window"] == 2
 
 
 def test_skipped_steps_record_no_outcome(report_dir):
@@ -113,7 +154,7 @@ def test_skipped_steps_record_no_outcome(report_dir):
                {"step": 2, "action": "assert", "passed": False, "skipped": True}]
     r = report.compute_regression(_result(skipped))
     hist = json.loads((report_dir / "history" / "ins.json").read_text(encoding="utf-8"))
-    assert hist["step_history"]["2:assert"] == "f"       # not "ff": it never ran
+    assert hist["step_history"][report._step_key(_step(2, 5))] == "f"   # not "ff": it never ran
     assert r["flaky"]["steps"] == []
 
 

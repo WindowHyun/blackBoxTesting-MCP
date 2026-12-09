@@ -86,6 +86,21 @@ def summary() -> dict:
     }
 
 
+def config_warnings() -> list[str]:
+    """Settings that look protective but leave a hole (for doctor/status).
+
+    ``ALLOWED_HOSTS`` alone does not stop ``file://``: ALLOW_FILE_URLS defaults to
+    true (local fixtures and reports use it), so an agent confined to
+    ``example.com`` can still open ``file:///etc/hostname``. Measured, not assumed.
+    """
+    c = _cfg()
+    out: list[str] = []
+    if c.allowed_hosts and c.allow_file_urls:
+        out.append("ALLOWED_HOSTS가 설정됐지만 file:// 이동은 허용 상태입니다 — 에이전트가 "
+                   "로컬 파일(file:///etc/…)을 열 수 있습니다. 막으려면 ALLOW_FILE_URLS=false")
+    return out
+
+
 # ── navigation ───────────────────────────────────────────────────────────
 def host_matches(host: str, patterns: tuple[str, ...] | list[str]) -> bool:
     h = host.strip().lower().rstrip(".")
@@ -95,8 +110,15 @@ def host_matches(host: str, patterns: tuple[str, ...] | list[str]) -> bool:
 def check_url(url: str) -> str | None:
     """Why a top-level navigation to ``url`` is refused, or None if allowed."""
     c = _cfg()
+    raw = url.strip()
     try:
-        parts = urlsplit(url.strip())
+        parts = urlsplit(raw)
+        if parts.scheme.lower() in ("http", "https", "ws", "wss", "ftp"):
+            # WHATWG: in a special scheme "\" IS "/". urlsplit disagrees, so
+            # "http://evil.test\@good.test/" parsed here as host good.test while
+            # the browser goes to evil.test. (The route backstop catches it either
+            # way — this keeps the up-front check from disagreeing with the browser.)
+            parts = urlsplit(raw.replace("\\", "/"))
     except ValueError:
         return None if not c.allowed_hosts else "URL을 해석할 수 없음 (ALLOWED_HOSTS 설정됨)"
     scheme = parts.scheme.lower()

@@ -41,6 +41,32 @@ def test_host_matching():
     assert guard.host_matches("anything.io", ("*",))
 
 
+def test_check_url_reads_backslashes_like_the_browser(monkeypatch):
+    """In http(s) URLs a backslash is a slash to the browser but not to urlsplit:
+    "http://bad.test\\@good.test/" was judged host good.test (allowed) while
+    Chromium navigates to bad.test. Measured: Chromium rewrites it to
+    http://bad.test/@good.test/ (review G-2)."""
+    _cfg(monkeypatch, allowed_hosts=("good.test",))
+    assert guard.check_url("http://bad.test\\@good.test/")            # refused up front
+    assert guard.check_url("https://bad.test\\good.test/")
+    assert guard.check_url("http://good.test\\path\\x") is None     # host really is good.test
+    assert guard.check_url("http://good.test/a\\b") is None
+
+
+def test_config_warnings_flag_hosts_without_file_block(monkeypatch, capsys):
+    _cfg(monkeypatch)
+    assert guard.config_warnings() == []
+    _cfg(monkeypatch, allow_file_urls=False)
+    assert guard.config_warnings() == []
+    _cfg(monkeypatch, allowed_hosts=("a.test",), allow_file_urls=False)
+    assert guard.config_warnings() == []
+    _cfg(monkeypatch, allowed_hosts=("a.test",))                    # the footgun
+    (w,) = guard.config_warnings()
+    assert "file://" in w and "ALLOW_FILE_URLS=false" in w
+    cli.main(["doctor"])
+    assert "⚠" in capsys.readouterr().out
+
+
 def test_check_url_rules(monkeypatch):
     _cfg(monkeypatch)                                              # nothing configured
     for u in ("http://anything.io/", "file:///etc/passwd", "about:blank", "data:text/html,x"):

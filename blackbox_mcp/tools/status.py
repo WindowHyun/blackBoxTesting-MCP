@@ -46,6 +46,7 @@ async def status() -> dict:
             "auth_server_allowlist": CONFIG.auth_server_allowlist,
             "ignore_https_errors": CONFIG.ignore_https_errors,
             "guardrails": guard.summary(),
+            "guardrail_warnings": guard.config_warnings(),
         },
     }
 

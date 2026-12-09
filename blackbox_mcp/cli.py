@@ -505,6 +505,8 @@ def _cmd_doctor(args) -> int:  # noqa: ARG001
         print(f"    file URLs: {'allowed' if g['allow_file_urls'] else 'BLOCKED'}")
         print(f"    upload_root: {', '.join(g['upload_roots']) if g['upload_roots'] else '-'}")
         print(f"    env prefixes: {', '.join(g['env_prefixes']) if g['env_prefixes'] else '- (모든 ${VAR} 해석)'}")
+        for w in guard.config_warnings():
+            print(f"    ⚠ {w}")
     else:
         print("  guardrails: none (모든 호스트·file://·업로드 경로·${VAR} 허용 — "
               "에이전트 사용 시 ALLOWED_HOSTS/UPLOAD_ROOT/SCENARIO_ENV_PREFIXES 권장)")
