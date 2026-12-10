@@ -24,7 +24,7 @@ python -m venv .venv
 ## 아키텍처 지도 (어디에 뭐가 있나)
 - `blackbox_mcp/server.py` — FastMCP 부팅: `ensure_chromium()` → `register_all()` → `mcp.run()`, lifespan으로 세션 정리
 - `blackbox_mcp/cli.py` — CI 진입점(`ui-blackbox run/list/validate/doctor`): MCP 없이 runner/report 직접 호출, exit code+JUnit, `--parallel`은 서브프로세스 격리
-- `blackbox_mcp/tools/` — **MCP Tool = 파일 1개**. `_registry.py`의 `@tool`로 등록(`@prompt`=슬래시 명령은 `_prompts.py`). register_all이 액션 도구를 recorder로 래핑
+- `blackbox_mcp/tools/` — **MCP Tool = 파일 1개**. `_registry.py`의 `@tool`로 등록(`@prompt`=슬래시 명령은 `_prompts.py`). register_all이 액션 도구를 recorder로 래핑하고 **모든 도구 결과를 `_with_scrub`(최외곽)으로 `secrets.scrub_deep`**
 - `blackbox_mcp/browser/` — `session.py`(싱글톤 + 4 모드: 번들/채널·스텔스/영구프로필/CDP — DESIGN §3.7), `listeners.py`(콘솔/네트워크 버퍼), `locator.py`(D2 체인)
 - `blackbox_mcp/testing/` — `runner.py`(시나리오+trace_on_failure), `report.py`(JSON/MD/HTML+회귀+리테인션), `recorder.py`(액션 자동 기록→save_report), `export.py`(기록→시나리오 스텝 변환, 순수 — 리터럴 자격증명은 `${VAR}`로 치환, 리포트 `raw`가 아니라 호출 인자에서 빌드), `guard.py`(opt-in 가드레일 — 호스트/file/업로드/`${VAR}` 접두사), `a11y.py`(접근성 — axe-core 선택 extra/`AXE_JS`, 없으면 휴리스틱 폴백, 엔진명 항상 보고), `library.py`, `secrets.py`(마스킹), `casegen.py`(분석→케이스 시드, 순수), `schema.py`(스텝 검증 — 러너가 읽는 키와 `SPECS`를 일치시킬 것, `tests/test_schema.py`가 드리프트 감시)
 - 확장 도구: `tools/state.py`(로그인 상태 저장/로드 — headless 재사용·역할 전환), `tools/mock.py`(네트워크 모킹 — 컨텍스트 수명, reset 후 재장착)
@@ -102,8 +102,17 @@ GitHub Release 발행 또는 Actions `Release → Run workflow`).
 - `ai_reason`/`ai_suggestion`은 러너에선 **규칙 기반**(리포트 각주로 명시) — 대화형(Claude)에선 호스트 LLM이 보강. 필드명은 스키마(DESIGN §6.1)라 유지.
 - 서버는 **단일 테넌트**(프로세스당 세션 1개·전역 recorder). 병렬은 CLI 프로세스 분리로만. 공유 서버는 스코프 밖(아키텍처 재작업 필요).
 - **모델에게 되돌아가는 텍스트도 비밀을 새로 만든다**: `aria_snapshot`은 입력 필드의 현재 값을(비밀번호 포함) 그대로 찍는다 →
-  `snapshot`은 `scrub` + 자격증명 이름 필드 마스킹 + dom의 password/hidden 값 생략. 새 "페이지 텍스트를 읽어 돌려주는" 도구는 같은 처리를 할 것
-  (아직 `get_console_logs`·`get_network_errors`·`get_dialogs`·`list_tabs`는 `scrub`하지 않는다 — 알려진 갭, 레지스트리 단일 지점 처리가 후속안).
+  `snapshot`은 `scrub` + 자격증명 이름 필드 마스킹 + dom의 password/hidden 값 생략. 콘솔·실패 요청 URL·dialog·탭 제목도 같은 경로였다(O1) →
+  **레지스트리의 `_with_scrub`이 모든 도구 반환값에 `scrub_deep`**(dict 값·list/tuple 항목의 문자열만, 키/`Image`/기타는 통과, 레지스트리가 비면 무복사 통과)을 건다.
+  새 도구는 자동 적용이지만 **반환 타입이 `dict`/`str`/`list[dict]`/`Image` 밖이면 `scrub_deep`을 확장**할 것(`tests/test_registry_scrub.py`가 감시). 모듈 레벨 함수는 래핑되지 않는다
+  (`run_scenario`·CLI는 원본을 받고, 리포트는 레코드를 스스로 scrub). 남은 갭: 도구가 던진 **예외 메시지**는 scrub되지 않는다.
+- **래퍼는 서명을 직접 게시한다**: `_with_recorder`의 `__signature__`는 문자열 어노테이션을 들고 있고 `functools.wraps`가 이를 바깥 래퍼로 복사한다 →
+  평가하지 않으면 `Literal[...]` 같은 모듈-로컬 타입 파라미터가 있는 **레코더 도구는 등록 자체가 실패**(pydantic "not fully defined", 실측 — DESIGN §13).
+  `_with_scrub`이 `typing.get_type_hints`로 평가한 `__signature__`/`__annotations__`를 만든다(스키마 동일성 + 합성 도구 테스트로 고정). 새 래퍼를 겹칠 때도 같은 규칙.
+- **리포트의 URL 필드는 이름 기반으로도 마스킹**(`secrets.url_field` = `redact_url`, None/빈 값 통과): `page_url`·`network_errors[].url`·콘솔 `location`(`redact_location` — 끝의 `:줄:열` 보존)·
+  URL 단언(`raw.kind`가 `url_is`/`url_contains`)의 `actual`/`expected`·`raw.url`/`raw.expect_url`(`mask_step`)·`meta.target_url`·navigate `ai_reason`/오류 문구(Playwright는 대상 URL을 원문 두 번 인용).
+  앱이 스스로 만든 토큰(`#access_token=`, `?token=`)은 `${VAR}` 레지스트리가 모르기 때문. **자유 텍스트(콘솔 text·dialog·`ai_reason` 나머지)는 이름 기반으로 건드리지 않는다**(증거 가치). 리포트에 URL을 싣는 새 필드는 `url_field` 경유.
+  `code` 파라미터는 의도적으로 민감 이름이 아니다. 실시간 `get_network_errors`/`list_tabs`는 `scrub`만(모델에겐 실제 URL이 필요).
 - 마스킹 어휘는 `secrets.is_sensitive_name`(하이픈/언더스코어 무시) 한 곳 — URL/바디 마스킹(`redact_url`/`redact_body`)은 키 이름 기반이며 객체/배열 값·프래그먼트·multipart·XML·텍스트까지 덮는다(`tests/test_redaction.py`가 누수 케이스+네거티브 컨트롤을 고정).
 - flaky 이력 키는 `report._step_key`(index+action+대상 지문) — index만 쓰면 스텝 삽입 시 이웃 스텝의 이력이 합쳐진다. 지문엔 **값(value/expected)을 넣지 않는다**.
 - CI 레인(`.github/workflows/ci.yml`): lint(ruff·mypy) · unit(3 OS, 브라우저 없음) · browser(3 OS, 실 Chromium). browser의 Windows/macOS는 `experimental: true`(`continue-on-error`) — green 이력이 쌓이면 matrix에서 false로 올려 게이트화. 로컬에서 검증 불가(워크플로 YAML 문법만 확인됨).

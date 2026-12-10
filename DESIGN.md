@@ -92,6 +92,14 @@ def register_all(mcp):             # server.py에서 1회 호출
 누적 → `server.py`가 `register_all(mcp)` 호출. **새 Tool은 파일 추가 +
 `tools/__init__.py`에 import 한 줄**로 끝난다. (server.py 불변)
 
+`register_all`은 등록 시 각 함수를 두 겹으로 감싼다(모듈 레벨 함수는 그대로라 `run_scenario`·CLI의
+내부 호출은 영향 없음):
+`_with_scrub(_with_recorder(fn))` — 안쪽 **recorder**는 액션 도구의 호출을 리포트용으로 기록하고,
+바깥 **scrub**은 *모든* 도구의 반환값에 `secrets.scrub_deep`을 적용한다(§14 "모델로 되돌아가는 출력").
+scrub이 바깥이라 recorder는 원본 결과를 보고(리포트는 자기 레코드를 스스로 scrub), 클라이언트가 받는
+값만 바뀐다. 반환 타입은 `dict`·`str`·`list[dict]`·`Image`로 한정되고(`Image`는 통과), 새 형태가 생기면
+`scrub_deep`을 확장해야 한다 — `tests/test_registry_scrub.py`가 도구별 반환 어노테이션을 감시한다.
+
 ---
 
 ## 3. 브라우저 세션 설계
@@ -556,7 +564,8 @@ maxlength·select 옵션·accept)과 구조(링크·표·모달·iframe)에서 �
     "started_at": "2026-06-24T10:00:00",
     "duration_ms": 4210,
     "target_url": "https://example.com/login",           // 첫 navigate 스텝의 raw url
-                                                         // (${VAR} 플레이스홀더 형태 — 해석값 아님)
+                                                         // (${VAR} 플레이스홀더 형태 — 해석값 아님,
+                                                         //  자격증명 이름 쿼리/프래그먼트는 `***`)
     "os": "Linux", "python": "3.11.x",
     "playwright": "1.60.x", "browser": "chromium",
     "browser_version": "139.0.7258.5",                   // 실제 엔진 빌드(재현성)
@@ -577,7 +586,8 @@ maxlength·select 옵션·accept)과 구조(링크·표·모달·iframe)에서 �
       "skipped": false,                  // 앞선 실패로 미실행이면 true(passed=false)
       "duration_ms": 320,
       "screenshot": "screenshots/step04.png",   // SM-06: 통과/실패 모두
-      "page_url": "https://example.com/login",  // 스텝 실행 시점의 실제 페이지(scrub 경유)
+      "page_url": "https://example.com/login",  // 스텝 실행 시점의 실제 페이지(scrub + 이름 기반 URL 마스킹:
+                                         //  `?token=***`, `#access_token=***`, `user:***@`, `;jsessionid=***`)
       "tag": "JIRA-123",                 // 요구사항/이슈 연결 passthrough(선택)
       "priority": "high",                // 비즈니스 우선순위 passthrough(선택)
       "retries": 0,                      // retry:N 스텝의 사용된 재시도 수(통과+재시도>0 = flaky 마킹)
@@ -966,6 +976,25 @@ dict(`cookies`,`origins`)를 반환하고 `new_context(storage_state=<dict>)`가
 - 요청 로그의 `post_data`는 4000자에서 잘린다 → 긴 JSON 로그인 바디는 JSON 파싱에 실패하고, 구조
   기반 마스킹만으로는 그대로 새어 나간다. 그래서 `redact_body`는 비-JSON 경로에 텍스트 스윕
   (`name: value`/`name=value`, multipart 파트, XML 요소)을 적용한다 ✅
+- 읽기 도구가 모델에게 비밀을 되돌려주는 경로(2026-12 O1, `FastMCP.call_tool` + 실 Chromium 실측):
+  입력값을 에코하는 페이지(`tests/fixtures/echo_secret.html`)에서 `${VAR}`로 입력하면
+  `get_console_logs`(콘솔 텍스트)·`get_network_errors`(실패 요청 URL의 `?token=`)·`get_dialogs`
+  (alert 문구)·`list_tabs`(탭 제목/URL의 `#access_token=`)가 **해석된 평문**을 그대로 반환했다.
+  리포트는 `scrub_record`가 이미 막고 있었지만 **앱이 스스로 만든** URL 토큰(OAuth `#access_token=`,
+  열린 URL의 `?token=`)은 `${VAR}` 레지스트리가 모르므로 `page_url`·`network_errors[].url`·`raw.url`
+  에 그대로 남았다. 대응: 레지스트리 단일 지점 깊이 스크럽(`_with_scrub`) + 리포트 URL 필드의
+  이름 기반 마스킹(`secrets.url_field`) ✅
+- `console` 메시지의 `location`은 `url:line:col` 형식이라 `redact_url`을 그대로 쓰면 `?token=x:8`의
+  `x:8`을 값으로 읽는다 → `redact_location`이 끝의 `:줄[:열]`을 떼어 URL만 마스킹한다 ✅
+- Playwright의 goto 실패 메시지는 **대상 URL을 원문 그대로 두 번 인용**한다(`… at <url>`과 호출 로그의
+  `navigating to "<url>"`) — `user:pass@`의 비밀번호, `;jsessionid=`, `?token=` 포함(실측,
+  `net::ERR_UNSAFE_PORT`). navigate가 인용된 URL의 자격증명 부분만 마스킹한다 ✅
+- FastMCP(mcp 1.30)의 `func_metadata`는 `inspect.signature(fn, eval_str=True)`로 스키마를 만든다.
+  `functools.wraps`는 `__dict__`를 복사하므로 recorder 래퍼의 `__signature__`(문자열 어노테이션 그대로)가
+  바깥 래퍼로 따라가고, 평가되지 않은 `Literal[...]` 같은 모듈-로컬 타입은 pydantic에서
+  `<tool>Arguments is not fully defined`로 **등록 자체가 실패**한다(현재 도구엔 해당 파라미터가 없어
+  실측은 합성 도구로 — `tests/test_registry_scrub.py`). 그래서 `_with_scrub`은 `typing.get_type_hints`로
+  평가한 `__signature__`를 직접 게시한다 ✅
 
 **MCP Prompts** — `@mcp.prompt(name=, description=)` 데코레이터, 문자열 인자 → 문자열
 반환이 user 메시지로 직렬화, 인자는 클라이언트에 `PromptArgument`로 노출 ✅
@@ -994,6 +1023,19 @@ PRD 보안 제약(로컬 전용·자격증명 마스킹·외부 전송 없음) �
   URL이 담기는 `ai_reason`, 예외 메시지, 콘솔/네트워크 항목)에서 `${VAR}`
   플레이스홀더로 치환한다(`scrub`/`scrub_record`, runner·recorder·interact 적용).
   미설정 `${VAR}`는 조용히 리터럴 입력되지 않고 `ai_suggestion` 경고를 남긴다.
+- **모델로 되돌아가는 출력 + 리포트의 URL (2026-12, 리뷰 O1):** 비밀이 흐르는 곳은 리포트만이 아니다 —
+  페이지가 입력값을 에코하면(콘솔·실패 요청 URL·dialog·탭 제목) 읽기 도구가 그대로 돌려준다.
+  ① `register_all`의 `_with_scrub`이 **모든 도구 결과**를 `scrub_deep`(dict 값·list/tuple 항목의 문자열,
+  키·`Image`·기타 객체는 그대로, 레지스트리가 비면 복사 없이 통과)한다 — 도구별 `scrub` 호출을
+  빠뜨려도 새지 않는다(snapshot 등의 개별 처리는 심층 방어로 유지).
+  ② 리포트의 **URL 필드**는 `scrub_record`/`mask_step`이 이름 기반(`redact_url`)으로 한 번 더 마스킹한다:
+  `page_url`·`network_errors[].url`·`console_errors[].location`(`redact_location`)·URL 단언의
+  `actual`/`expected`·`raw.url`/`raw.expect_url`·`meta.target_url`·navigate `ai_reason`/오류 문구.
+  **이름 기반은 URL 필드에만** 건다 — 콘솔 `text`·dialog 문구·`ai_reason`의 나머지 같은 자유 텍스트는
+  해석된 `${VAR}` scrub만 한다(문장 전체를 이름으로 마스킹하면 리포트가 증거 가치를 잃는다).
+  **남은 한계:** 도구가 던진 예외의 메시지(FastMCP가 `isError` 결과로 바꾸는 텍스트)는 scrub 대상이 아니고, 실시간 `get_network_errors`/`list_tabs`의 URL은
+  scrub만(이름 기반 아님 — 모델이 페이지로 이동하려면 실제 URL이 필요하다), `code` 쿼리 파라미터는
+  OAuth 인가코드(1회용)와 일반 단어가 섞여 있어 의도적으로 민감 이름이 아니다.
 - **명령 주입 없음:** `subprocess.run`은 리스트 인자, `shell=True` 미사용, 사용자 입력
   미포함(브라우저 설치만).
 - **MCP stdout 보호(2026-07):** 첫 실행 자동설치(`playwright install`)의 서브프로세스

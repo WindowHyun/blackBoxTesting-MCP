@@ -18,7 +18,7 @@
 |---|---|---|---|
 | **P0** | 사용 차단 · 데이터 파괴 | 0 | — |
 | **P1** | 자격증명 누출 | 2 | **수정** (F1, F2) |
-| **P2** | 오판정 · 마스킹 불일치 · 안전장치 사각 | 4 | 3건 **수정**, 1건 **보고**(O1) |
+| **P2** | 오판정 · 마스킹 불일치 · 안전장치 사각 | 4 | 3건 **수정**, 1건(O1)은 보고 후 **후속 수정**(아래 §2 O1) |
 | **P3** | 위생 · 문서 · 호환 | 8 | O4만 일부 수정(도구·프롬프트 행), 나머지 보고 |
 
 ---
@@ -74,10 +74,20 @@ dom은 password/hidden의 value 미출력. 검증: `tests/test_snapshot_masking.
 - **(b) 사전 검사 파서 불일치**: Chromium은 `http://bad.test\@good.test/`를 `bad.test`로 가는데 `urlsplit`은 호스트를 `good.test`로 읽어 `navigate` 사전 검사를 통과시켰다
   (route 백스톱이 정규화된 URL을 보고 막아서 **실제 우회는 아니었다**). → 사전 검사도 `\`→`/` 정규화.
 
-**O1. 같은 부류의 누수가 다른 읽기 도구에도 남아 있다** — *정적(snapshot만 실측), 미수정*
+**O1. 같은 부류의 누수가 다른 읽기 도구에도 남아 있다** — *보고(정적) → 후속 커밋에서 실측 후 **수정함***
 `get_console_logs`·`get_network_errors`·`get_dialogs`·`list_tabs`는 `scrub()`하지 않는다.
 `scrub_record`(리포트)도 해석된 `${VAR}` 값만 치환하므로, 앱이 만든 토큰이 든 `page_url`/네트워크 오류 URL(OAuth `#access_token=`)은 리포트에 그대로 남는다.
 권장: ① `_registry`의 단일 지점에서 모든 도구 결과를 깊이 스크럽 ② `page_url`·`network_errors[].url`에 `redact_url`. (스키마 어노테이션과의 상호작용 검증이 필요해 이번엔 보류.)
+
+**후속 수정 (같은 날):**
+- **실측(수정 전)**: 입력값을 에코하는 픽스처(`tests/fixtures/echo_secret.html`)에 `${VAR}`로 입력 → 실제 등록 경로(`FastMCP.call_tool`)와
+  실제 stdio(공식 클라이언트)에서 위 4개 도구가 **해석된 평문을 반환**했다. 리포트에선 `page_url`·`raw.url`·`network_errors[].url`·콘솔 `location`·URL 단언 `actual`에 `?token=`/`#access_token=` 잔존.
+- **① 레지스트리**: `_with_scrub`(최외곽 래퍼)이 모든 도구 반환값에 `scrub_deep`. 37개 도구의 이름·설명·입력/출력 스키마가 **수정 전과 동일**함을 확인했다.
+  보류 사유였던 "반환 스키마와의 상호작용"은 문제가 되지 않았다 — 단, 레코더 도구가 모듈-로컬 타입(`Literal` 등)을 파라미터로 쓰면 단순 래퍼는 등록이 깨지므로(실측, 합성 도구) 래퍼가 평가된 서명을 게시한다.
+- **② 리포트 URL**: `page_url`·`network_errors[].url`·콘솔 `location`·URL 단언·`raw.url`·`meta.target_url`·navigate `ai_reason`/오류 문구에 이름 기반 `redact_url`(`secrets.url_field`).
+  프로브가 **처음 계획에 없던 두 곳**(`meta.target_url`, navigate `ai_reason` — "navigated to <url>")과, Playwright 이동 실패 메시지가 대상 URL을 원문 그대로 두 번 인용한다는 사실도 찾아냈다.
+- **검증**: 신규 34건, 11개 뮤테이션(래퍼 제거·`scrub_deep` 무력화·단순 래퍼·URL 필드별 제거 7종·오류 문구) **전부 테스트가 잡음**(처음엔 2건이 "생존"으로 보였으나 하네스가 문법 오류를 실패로 세지 않은 탓 — 하네스를 고쳐 재확인). 전체 599건 통과, ruff·mypy clean.
+- **남은 갭(의도/보류)**: 도구가 던진 예외 메시지 미scrub · 실시간 `get_network_errors`/`list_tabs` URL은 scrub만(모델에겐 실제 URL 필요) · 콘솔 `text`·dialog 문구 같은 자유 텍스트는 해석된 `${VAR}`만 치환 · `code` 파라미터는 의도적으로 비민감.
 
 ### P3 — 위생 (보고)
 
@@ -158,7 +168,7 @@ dom은 password/hidden의 value 미출력. 검증: `tests/test_snapshot_masking.
 
 ## 6. 다음 제안 (우선순위)
 
-1. **O1** — 레지스트리 단일 지점에서 도구 결과를 깊이 스크럽 + `page_url`/네트워크 URL에 `redact_url` (P2, 검증 필요: 반환 스키마와의 상호작용).
+1. ~~**O1** — 레지스트리 단일 지점에서 도구 결과를 깊이 스크럽 + `page_url`/네트워크 URL에 `redact_url`~~ ✅ **완료**(§2 O1 후속 수정). 남은 갭은 거기에 정리.
 2. **문서 드리프트 가드** — "레지스트리의 모든 도구·프롬프트가 README(영/한)에 있는가" 테스트 + README.ko 환경변수 표 동기화(O4).
 3. **결정 필요**: `ALLOWED_HOSTS` 설정 시 `ALLOW_FILE_URLS` 기본값을 false로 연동할지(F5-a) — 안전하지만 로컬 픽스처 사용 흐름이 바뀐다.
 4. CI에 Python 3.12/3.13 추가 + 분류자 정리(O7), `serverInfo.version` 정정(O3), `save_state` 원자적 0600 생성(O6).
