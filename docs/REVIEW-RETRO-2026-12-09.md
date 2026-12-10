@@ -174,3 +174,5 @@ dom은 password/hidden의 value 미출력. 검증: `tests/test_snapshot_masking.
 4. ~~CI에 Python 3.12/3.13 추가 + 분류자 정리(O7)~~ ✅ 완료(2026-12-10), `serverInfo.version` 정정(O3), `save_state` 원자적 0600 생성(O6).
 5. 앞선 회고의 MCP 백로그 P1: 스토리지 시드/어서션 스텝, 상태 기반 a11y, 커버리지 리포트, strict-mode 위반 진단.
 6. **독립 리뷰 1회**(사람 또는 다른 에이전트) — 특히 `guard.py`와 `secrets.py`.
+7. 최신성·모델 적합성 점검(2026-12-10) 이후 남은 일(도구 annotations·스키마 enum, 설명·프롬프트 정리, mcp 2.x 이행,
+   `run_scenario` 시간 예산, 새 CI 레인 확인) → [`NEXT-STEPS-2026-12-10.md`](./NEXT-STEPS-2026-12-10.md).
