@@ -183,7 +183,7 @@ async def _dispatch_resolved(step: dict) -> dict:
             # status is None on file:// or when the settle timed out (no response
             # object) — treat as reachable. A real 4xx/5xx is a failed load.
             ok = status is None or status < 400
-            reason = f"navigated to {res.get('url')} (status {status})"
+            reason = f"navigated to {secrets.url_field(res.get('url'))} (status {status})"
             suggestion = None if ok else (f"navigation returned HTTP {status} — server "
                                           "error or missing page (set expect_status to allow)")
         out.update(expected=(f"HTTP {expect}" if expect is not None else "도착 (2xx/3xx)"),
@@ -394,10 +394,11 @@ async def run(
     result["description"] = description
     result["meta"] = _meta(session)
     # What this report tested (PM/기획: "어느 대상의 리포트인가"). The raw step
-    # url keeps ${VAR} placeholders — never the resolved secret-bearing form.
-    result["meta"]["target_url"] = next(
+    # url keeps ${VAR} placeholders — never the resolved secret-bearing form —
+    # and a literal ?token= / user:pass@ in it is masked by name.
+    result["meta"]["target_url"] = secrets.url_field(next(
         (s.get("url") for s in steps if s.get("action") == "navigate" and s.get("url")),
-        None)
+        None))
     # One run id shared by this run's screenshots AND its report files (below,
     # via result["run_id"]) so retention keeps/deletes them together. Id leads
     # the screenshot tag so _STAMP_RE extracts it, not a digit in `name`.

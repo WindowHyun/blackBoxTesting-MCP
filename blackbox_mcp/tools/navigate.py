@@ -6,8 +6,18 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from ..browser import get_session
 from .. import guard
 from ..config import CONFIG
-from ..testing.secrets import scrub
+from ..testing.secrets import redact_url, scrub
 from ._registry import tool
+
+
+def _failure_text(exc: Exception, url: str) -> str:
+    """The goto error, with the credential parts of the URL masked. Playwright
+    quotes the target verbatim — twice ("at <url>" and the call log's
+    'navigating to "<url>"') — so a ``user:pass@`` password, ``?token=`` or
+    ``;jsessionid=`` would otherwise travel into the report and back to the model."""
+    text = f"{type(exc).__name__}: {exc}"
+    safe = redact_url(url)
+    return scrub(text.replace(url, safe) if url and safe != url else text)
 
 
 @tool(description="Navigate to a URL and wait for the page to settle. "
@@ -51,7 +61,7 @@ async def navigate(url: str, wait_until: str | None = None) -> dict:
             "status": None,
             "settled": False,
             "wait_until": wu,
-            "error": scrub(f"{type(exc).__name__}: {exc}"),
+            "error": _failure_text(exc, url),
         }
 
     forbidden = await session.enforce_navigation_policy() if guard.active() else None

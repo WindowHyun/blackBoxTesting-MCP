@@ -12,7 +12,7 @@ import time
 from datetime import datetime
 
 from . import a11y, export, report, secrets
-from .secrets import redact_url
+from .secrets import redact_url, url_field
 
 # Tools whose calls become report steps. (snapshot/get_* are observational reads
 # and intentionally excluded so they don't add noise to the report.)
@@ -122,7 +122,7 @@ def _interpret(name: str, kwargs: dict, result, exc: Exception | None):
         # 4xx/5xx is a failed load, not a pass.
         ok = status is None or status < 400
         return ("도착 (2xx/3xx)", f"“{r.get('title')}” · HTTP {status}", ok, None,
-                f"navigated to {r.get('url')} (status {status})",
+                f"navigated to {url_field(r.get('url'))} (status {status})",
                 None if ok else f"HTTP {status} — server error or missing page")
     if name == "interact":
         r = result or {}

@@ -146,21 +146,80 @@ def scrub(text):
     return text
 
 
+def scrub_deep(obj):
+    """:func:`scrub` every string inside a tool result.
+
+    The one place that keeps a resolved ``${VAR}`` secret from reaching the model
+    through a READ tool: the page can echo what was typed anywhere — console
+    text, a failed request's URL, a dialog, a tab title or URL, an assertion's
+    ``actual`` — and each of those tools used to hand it straight back. Applied
+    to dict values and list/tuple items only; ``Image`` and any other object
+    pass through untouched. With nothing registered it returns ``obj`` itself
+    (no copy), so the common no-secret call costs one dict-truthiness check.
+    """
+    if not _RESOLVED_SECRETS:
+        return obj
+    return _scrub_deep(obj)
+
+
+def _scrub_deep(obj):
+    if isinstance(obj, str):
+        return scrub(obj)
+    if isinstance(obj, dict):
+        return {k: _scrub_deep(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_scrub_deep(v) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(_scrub_deep(v) for v in obj)
+    return obj
+
+
 def mask_value(value: str) -> str:
     return "***" if value else value
+
+
+# Assertion kinds whose `actual`/`expected` ARE the page URL.
+_URL_KINDS = ("url_is", "url_contains")
+# Step fields that hold a URL as authored (shown in the report's `raw`).
+_URL_STEP_KEYS = ("url", "expect_url")
+_LOCATION_TAIL = re.compile(r"^(.*?)((?::\d+){1,2})$")
+
+
+def url_field(value):
+    """``redact_url`` for an optional URL-valued report field (None / "" pass through)."""
+    return redact_url(value) if isinstance(value, str) and value else value
+
+
+def redact_location(loc):
+    """A console message's ``location`` is ``url:line[:col]`` — redact the URL,
+    keep the position (redact_url alone would read ``…?token=x:8`` as the value
+    ``x:8``)."""
+    if not isinstance(loc, str) or not loc:
+        return loc
+    m = _LOCATION_TAIL.match(loc)
+    return redact_url(m.group(1)) + m.group(2) if m else redact_url(loc)
 
 
 def scrub_record(record: dict) -> dict:
     """Scrub a finished step record in place: derived text fields plus the
     console/network entries attributed to the step may embed resolved secrets
-    (e.g. a token that was part of a navigated URL)."""
-    for key in ("expected", "actual", "ai_reason", "ai_suggestion", "page_url"):
+    (e.g. a token that was part of a navigated URL).
+
+    URL-bearing fields get the NAME-based redaction on top (``redact_url``): the
+    page URL, a failed request's URL and a console message's location routinely
+    carry a token the APP made up — an OAuth ``#access_token=``, a session id —
+    which no ``${VAR}`` registry has ever heard of."""
+    for key in ("expected", "actual", "ai_reason", "ai_suggestion"):
         record[key] = scrub(record.get(key))
+    record["page_url"] = url_field(record.get("page_url"))
+    if (record.get("raw") or {}).get("kind") in _URL_KINDS:
+        record["actual"] = url_field(record["actual"])
+        record["expected"] = url_field(record["expected"])
     for entry in record.get("console_errors") or []:
         entry["text"] = scrub(entry.get("text"))
-        entry["location"] = scrub(entry.get("location"))
+        entry["location"] = redact_location(entry.get("location"))
     for entry in record.get("network_errors") or []:
-        entry["url"] = scrub(entry.get("url"))
+        entry["url"] = url_field(entry.get("url"))
     for entry in record.get("dialogs") or []:
         # A prompt's message can echo back a value the flow just typed.
         entry["message"] = scrub(entry.get("message"))
@@ -179,6 +238,9 @@ def mask_step(step: dict, *, sensitive_value: bool = False) -> dict:
     for key in list(out.keys()):
         if is_sensitive_name(key) and isinstance(out[key], str):
             out[key] = mask_value(out[key])
+    for key in _URL_STEP_KEYS:                  # ?token= / #access_token= in an authored URL
+        if key in out:
+            out[key] = url_field(out[key])
     # Mask a 'value' field when the runtime said so, or the target field name
     # looks sensitive.
     if "value" in out and (sensitive_value

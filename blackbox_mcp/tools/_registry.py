@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 import inspect
+import typing
 from dataclasses import dataclass
 from typing import Callable
 
@@ -71,6 +72,40 @@ def _with_recorder(name: str, fn: Callable) -> Callable:
     return wrapper
 
 
+def _with_scrub(fn: Callable) -> Callable:
+    """Outermost wrapper of every MCP tool: what the model reads back is scrubbed.
+
+    A secret the model never saw (a ``${VAR}`` resolved at run time) can still
+    come back through any tool that reports what the PAGE says — console text, a
+    failed request's URL, a dialog, a tab title/URL, an assertion's ``actual``.
+    Doing it here, once, covers every current tool and every future one; the
+    per-tool ``scrub`` calls that exist (snapshot, interact errors) stay as
+    defence in depth. It sits OUTSIDE the recorder wrapper, so the report is
+    still built from the raw result (it scrubs its own records) and only the
+    value handed to the client changes. Module-level functions stay unwrapped,
+    like with the recorder, so ``run_scenario``'s internal calls are unaffected.
+    """
+    from ..testing import secrets
+
+    @functools.wraps(fn)
+    async def wrapper(*args, **kwargs):
+        return secrets.scrub_deep(await fn(*args, **kwargs))
+
+    # FastMCP builds the schema from this wrapper's signature and resolves STRING
+    # annotations (every tool module uses `from __future__ import annotations`)
+    # against the wrapper's own module globals — not the tool's. Hand it evaluated
+    # types so a signature naming something only the tool module imports (the
+    # `Context` of generate_scenario) behaves exactly as when it was unwrapped.
+    hints = typing.get_type_hints(fn, include_extras=True)
+    sig = inspect.signature(fn)
+    wrapper.__signature__ = sig.replace(  # type: ignore[attr-defined]
+        parameters=[p.replace(annotation=hints.get(p.name, p.annotation))
+                    for p in sig.parameters.values()],
+        return_annotation=hints.get("return", sig.return_annotation))
+    wrapper.__annotations__ = dict(hints)
+    return wrapper
+
+
 _REGISTERED = False
 
 
@@ -90,7 +125,7 @@ def register_all(mcp) -> int:
             kwargs["name"] = pending.name
         if pending.description:
             kwargs["description"] = pending.description
-        fn = _with_recorder(pending.name or pending.fn.__name__, pending.fn)
+        fn = _with_scrub(_with_recorder(pending.name or pending.fn.__name__, pending.fn))
         mcp.tool(**kwargs)(fn)
     for pending in _PENDING_PROMPTS:
         kwargs = {}
