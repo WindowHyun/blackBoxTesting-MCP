@@ -146,9 +146,9 @@ HEADLESS 토글** `[BR-03]` ✅
 페이지 상호작용 요소 수집(JS) + **D2 suggested_selector**(testid>role+name>text>css)
 + step_schema + example 반환. 키트로 조합한 steps가 실제 실행됨을 검증.
 
-**T5.3 sampling fallback 분기** `[SL-01]` ✅ — `ctx` 있고 sampling 지원 시
-`ctx.session.create_message`로 steps 생성(`mode:"generated"`), 미지원 시 키트
-(`mode:"kit"`). Desktop은 키트 경로(기본).
+**T5.3 sampling fallback 분기** `[SL-01]` ✅ 구현 후 **제거(2026-12)** — Anthropic 문서가
+Claude 클라이언트의 sampling 미지원을 명시하고 MCP 스펙 2026-07-28이 sampling을 deprecated로
+지정(DESIGN §13). `generate_scenario`는 항상 키트(`mode:"kit"`)를 반환한다.
 
 ### Phase 6 — 운영 보강 (PRD 외, 실사용 대응) ✅
 실제 Claude Desktop 사용에서 나온 요구로 추가. DESIGN §3.7 / §5 참조.

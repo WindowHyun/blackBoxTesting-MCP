@@ -94,8 +94,9 @@ def _with_scrub(fn: Callable) -> Callable:
     # FastMCP builds the schema from this wrapper's signature and resolves STRING
     # annotations (every tool module uses `from __future__ import annotations`)
     # against the wrapper's own module globals — not the tool's. Hand it evaluated
-    # types so a signature naming something only the tool module imports (the
-    # `Context` of generate_scenario) behaves exactly as when it was unwrapped.
+    # types so a signature naming something only the tool module imports (an MCP
+    # `Context` parameter, a module-local `Literal`) behaves exactly as when it
+    # was unwrapped.
     hints = typing.get_type_hints(fn, include_extras=True)
     sig = inspect.signature(fn)
     wrapper.__signature__ = sig.replace(  # type: ignore[attr-defined]

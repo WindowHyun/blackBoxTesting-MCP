@@ -17,12 +17,16 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Software Development :: Testing",
 ]
 dependencies = [
-    # <2: the mcp SDK has shipped breaking changes in minor releases before;
-    # cap the major so a fresh install later still boots.
-    "mcp>=1.2.0,<2",
+    # <2: mcp 2.x removed `mcp.server.fastmcp` (now `mcp.server.mcpserver.MCPServer`), so an
+    # uncapped install would fail at import. Port first, then lift the cap (DESIGN §13).
+    # >=1.22: the measured floor — older SDKs fail part of the unit suite or cannot even
+    # import against today's pydantic (DESIGN §13). CI's `oldest` lane pins it and
+    # tests/test_packaging.py keeps this number and that pin in step.
+    "mcp>=1.22,<2",
     # >=1.60 for aria_snapshot mode/depth (>=1.59) and boxes (>=1.60), used for
     # snapshot trimming (Q1). See DESIGN.md §8 / §13.
     "playwright>=1.60.0,<2",
@@ -60,6 +64,9 @@ packages = ["blackbox_mcp"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# Explicit, or pytest-asyncio warns on every run. Every async fixture here is
+# function-scoped (the three module-scoped ones are plain sync HTTP servers).
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 markers = [
     "browser: needs a real Chromium (excluded from the fast unit lane: -m 'not browser')",

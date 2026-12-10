@@ -1,4 +1,4 @@
-"""SL-01: generate_scenario — authoring kit (+ optional sampling).
+"""SL-01: generate_scenario — authoring kit.
 
 The MCP server has no LLM. So this tool navigates + inspects the page and returns
 a deterministic "authoring kit": the interactive elements with D2-resolved stable
@@ -6,15 +6,11 @@ selectors, the step JSON schema, and a worked example. Claude (the host) compose
 the actual steps from the kit + the natural-language description, then calls
 save_scenario.
 
-If the client supports MCP sampling, the tool can additionally generate the steps
-server-side via ctx.session.create_message and return them ready-to-run, falling
-back to the kit when sampling is unavailable (Claude Desktop does not support it).
+There is deliberately no MCP-sampling path (asking the client's LLM to write the
+steps server-side): Anthropic documents Claude clients as not supporting sampling,
+and the 2026-07-28 spec revision deprecates it (SEP-2577). Sources: DESIGN §13.
 """
 from __future__ import annotations
-
-import json
-
-from mcp.server.fastmcp import Context
 
 from ..browser import get_session
 from ..tools.navigate import navigate
@@ -90,38 +86,10 @@ def _suggest_selector(el: dict) -> str:
     return f"css={el.get('tag')}"
 
 
-async def _try_sampling(ctx, description: str, kit: dict):
-    """Best-effort server-side generation via MCP sampling; None on any failure."""
-    try:
-        from mcp.types import SamplingMessage, TextContent
-    except Exception:
-        return None
-    prompt = (
-        "You are generating a UI test scenario. Using ONLY the page kit below, "
-        "return a JSON array of steps (no prose) that accomplishes this goal.\n"
-        f"GOAL: {description}\n\nKIT:\n{json.dumps(kit, ensure_ascii=False)}"
-    )
-    try:
-        res = await ctx.session.create_message(
-            messages=[SamplingMessage(role="user",
-                                      content=TextContent(type="text", text=prompt))],
-            max_tokens=1200,
-        )
-        text = getattr(res.content, "text", "") or ""
-        start, end = text.find("["), text.rfind("]")
-        if start >= 0 and end > start:
-            return json.loads(text[start:end + 1])
-    except Exception:
-        return None
-    return None
-
-
 @tool(description="Inspect a page for a natural-language test goal and return an "
                   "authoring kit (interactive elements + D2-resolved selectors + step "
-                  "schema + example) for composing a scenario. If the client supports "
-                  "sampling, also returns generated steps.")
-async def generate_scenario(description: str, url: str,
-                            ctx: Context | None = None) -> dict:
+                  "schema + example) for composing a scenario.")
+async def generate_scenario(description: str, url: str) -> dict:
     session = await get_session()
     await navigate(url)
     raw = await session.page.evaluate(_COLLECT_JS)
@@ -146,10 +114,5 @@ async def generate_scenario(description: str, url: str,
         "instructions": "Compose a steps[] array using suggested_selector values, "
                         "then call save_scenario(name, steps).",
     }
-
-    if ctx is not None:
-        steps = await _try_sampling(ctx, description, kit)
-        if steps:
-            return {"mode": "generated", "steps": steps, "kit": kit}
 
     return {"mode": "kit", "kit": kit}

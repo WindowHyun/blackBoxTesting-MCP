@@ -156,14 +156,14 @@ expect_dialog는 `expect_event` 데드락을 피해 `page.once("dialog")` 핸들
 - 서버는 navigate→snapshot 후 **결정론적 작성 키트** 반환
   (상호작용 요소 + D2로 미리 해석된 셀렉터 + 스텝 JSON 스키마 + few-shot)
 - **Claude(호스트 LLM)**가 키트로 steps 작성 → `save_scenario` 저장
-- 미래 대비: sampling 지원 클라이언트면 tool에 `ctx: Context` 주입 →
-  `await ctx.session.create_message(messages=[...], max_tokens=...)`로 서버측 생성,
-  미지원 시 키트로 graceful fallback
+- ~~미래 대비: sampling 지원 클라이언트면 `ctx.session.create_message`로 서버측 생성~~ →
+  **2026-12 제거** — Anthropic 문서(Claude 클라이언트는 sampling 미지원)·MCP 스펙 2026-07-28
+  (sampling deprecated, SEP-2577). 키트가 유일한 경로 (DESIGN §13)
 
 **DoD**
 - [ ] generate_scenario가 유효 키트 반환(요소·셀렉터·스키마)
 - [ ] 키트→steps→save→load→run 왕복 동작
-- [ ] sampling 분기(있으면 사용, 없으면 fallback) 검증
+- ~~sampling 분기(있으면 사용, 없으면 fallback) 검증~~ — 분기 자체를 제거(2026-12, DESIGN §13)
 
 ---
 
@@ -218,7 +218,7 @@ qa-autopilot(playwright-cli) 사례 분석에서 이식한 실무 패턴 + 배�
 |---|---|---|
 | **Q1** | 대형 SPA aria_snapshot이 MCP 컨텍스트 한도 초과 가능 → 트리밍 수치 | Phase 1 실측 |
 | R1 | 환경별 Chromium 설치 — CDN 차단 시 다운로드 불가 | ✅ 해소: `CHROMIUM_EXECUTABLE`/사전설치(`/opt/pw-browsers`) `executable_path` 사용 (T1.1) |
-| R2 | sampling 미지원 환경에서 generate_scenario UX | Phase 5 (fallback 설계 반영됨) |
+| R2 | sampling 미지원 환경에서 generate_scenario UX | ✅ 키트가 유일한 경로 — sampling 분기는 2026-12 제거 |
 | R3 | 브라우저 크래시 자동 재시작 < 5s (NFR) 실측 | ✅ 해소: `is_alive()`+`restart()` 모드보존, `test_recovery`·`test_modes`로 고정 |
 
 ## Phase 8 — 리포트 실무화 (2026-07) ✅ 완료
@@ -252,7 +252,8 @@ PM/개발/기획/QA/디자이너 관점 리포트 격차 분석에서 나온 우
 - **MCP Python SDK** — `modelcontextprotocol/python-sdk` README (FastMCP, `@mcp.tool()`,
   `Image`, `mcp.run()` stdio, 타입힌트→`outputSchema`, `Context`(로깅·`report_progress`),
   `ctx.session.create_message` sampling, `lifespan` 시작/정리)
-- **MCP Sampling** — MCP 사양/문서 (옵셔널 client capability, 인간 승인 필요, Claude Desktop 미지원)
+- **MCP Sampling** — MCP 사양/문서 (옵셔널 client capability, 인간 승인 필요, Claude Desktop 미지원,
+  2026-07-28 스펙에서 deprecated)
 - **Playwright (Python)** — playwright.dev / `microsoft/playwright` docs
   (`aria_snapshot` 권장·`accessibility.snapshot` deprecated, `aria_snapshot`
   `mode`/`depth`(≥1.59)·`boxes`(≥1.60), `goto` wait_until,

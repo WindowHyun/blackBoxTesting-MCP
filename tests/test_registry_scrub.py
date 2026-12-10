@@ -20,6 +20,7 @@ from typing import Literal
 
 import pytest
 from conftest import fixture_url
+from mcp.server.fastmcp import Context
 
 from blackbox_mcp.testing import secrets
 
@@ -60,13 +61,34 @@ async def test_wrapper_does_not_change_any_advertised_tool_schema(monkeypatch):
         assert with_scrub[name] == without[name], f"{name}: schema changed by _with_scrub"
 
 
-async def test_context_parameter_is_still_injected_not_exposed(monkeypatch):
-    """generate_scenario takes `ctx: Context | None`; FastMCP must still recognise
-    it (type-annotation based, DESIGN §13) rather than ask the model for it."""
+async def _fake_ctx_tool(url: str, ctx: Context | None = None) -> dict:
+    """Stands in for a tool that takes the injected MCP Context (progress reporting,
+    say). `Context` is named only in THIS module's namespace, like a real tool module."""
+    return {"url": url, "ctx": "injected" if ctx is not None else "missing"}
+
+
+async def test_context_parameter_is_still_injected_not_exposed():
+    """FastMCP recognises `ctx: Context | None` by TYPE ANNOTATION (DESIGN §13) and
+    must not ask the model for it. No shipped tool takes a Context any more (the
+    sampling path is gone), so this pins the registry wrapper's half of that contract
+    for the next tool that does."""
+    from mcp.server.fastmcp import FastMCP
+
+    from blackbox_mcp.tools._registry import _with_scrub
+
+    server = FastMCP("t")
+    server.tool(name="fake_ctx")(_with_scrub(_fake_ctx_tool))
+    props = set((await server.list_tools())[0].inputSchema.get("properties", {}))
+    assert props == {"url"}                                   # hidden from the model …
+    out = _text(await server.call_tool("fake_ctx", {"url": "x"}))
+    assert "injected" in out and "missing" not in out         # … but handed to the tool
+
+
+async def test_generate_scenario_asks_for_nothing_but_description_and_url(monkeypatch):
+    """The authoring kit needs no client capability (no sampling, no Context)."""
     server = _registered_server(monkeypatch, scrub=True)
     tools = {t.name: t for t in await server.list_tools()}
-    props = set(tools["generate_scenario"].inputSchema.get("properties", {}))
-    assert "ctx" not in props and {"description", "url"} <= props
+    assert set(tools["generate_scenario"].inputSchema["properties"]) == {"description", "url"}
 
 
 def test_every_tool_returns_a_type_scrub_deep_understands():
@@ -112,9 +134,8 @@ def test_with_scrub_resolves_string_annotations_from_the_tools_own_module():
     """The reason the wrapper evaluates hints itself: a name only the tool's module
     imports must not become a NameError (or a hidden/exposed mix-up) at registration."""
     from blackbox_mcp.tools._registry import _with_scrub
-    from blackbox_mcp.tools.generate import generate_scenario
 
-    ann = inspect.signature(_with_scrub(generate_scenario)).parameters["ctx"].annotation
+    ann = inspect.signature(_with_scrub(_fake_ctx_tool)).parameters["ctx"].annotation
     assert not isinstance(ann, str)                            # evaluated, not a forward ref
 
 

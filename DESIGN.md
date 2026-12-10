@@ -536,11 +536,9 @@ maxlength·select 옵션·accept)과 구조(링크·표·모달·iframe)에서 �
   즉 tool은 "페이지 구조 + 셀렉터 후보 + 작성 가이드"를 돌려주고, Claude가
   description과 결합해 steps를 만든 뒤 `save_scenario`로 저장하는 흐름.
   (MCP 서버 자체에 LLM이 없으므로 분업. README에 흐름 명시.)
-- **sampling fallback(공식 API):** sampling을 지원하는 클라이언트에서는 tool에
-  `ctx: Context`를 주입받아 `await ctx.session.create_message(messages=[...],
-  max_tokens=...)`로 서버측에서 steps를 직접 생성할 수 있다. **Claude Desktop은
-  sampling 미지원**이므로 이 경로는 옵션이며, 미지원 시 위의 "작성 키트" 반환으로
-  graceful fallback 한다.
+- **sampling 경로 없음(2026-12 제거):** 서버측 생성(`ctx.session.create_message`)은 두지
+  않는다 — Anthropic 문서가 Claude 클라이언트의 sampling 미지원을 명시하고 MCP 스펙
+  2026-07-28이 sampling을 deprecated로 지정했다(§13). 항상 위의 "작성 키트"를 반환한다.
 - 저장: `scenarios/{name}.json`, 동일 이름이면 overwrite 확인.
 - `list_scenarios`: 이름·스텝 수·최종 실행 일시(메타 파일 또는 mtime).
 
@@ -831,8 +829,7 @@ maxlength·select 옵션·accept)과 구조(링크·표·모달·iframe)에서 �
 
 **결정 완료**
 - **generate_scenario 분업 모델** — 서버는 페이지 구조/작성 키트를 반환하고
-  Claude가 steps 생성. sampling 지원 클라이언트에선 `ctx.session.create_message`
-  로 서버측 생성, 미지원(Claude Desktop) 시 키트 fallback. (§5.5)
+  Claude가 steps 생성. 서버측 생성(sampling) 경로는 2026-12에 제거. (§5.5·§13)
 - **버퍼 클리어 정책** — navigate는 누적/유지, 명시적 초기화는 `reset_session`. (§3.3)
 - **리포트 형식·강화** — JSON/MD/HTML(SM-04) + SM-05~09 항목·스키마 확정. (§5.3·§6)
 - **a11y 스냅샷 API / sampling 가용성 / Playwright 핀(≥1.60)** — §13 검증 반영.
@@ -868,15 +865,26 @@ dict(`cookies`,`origins`)를 반환하고 `new_context(storage_state=<dict>)`가
   > 검증(2026-07, SDK 소스 `utilities/context_injection.py`): 주입 감지는 **타입
   > 어노테이션 기반**(`find_context_parameter`) — `ctx=None`처럼 어노테이션이 없으면
   > 주입되지 않고 일반 입력 파라미터로 스키마에 노출된다. `Context | None` 유니언도
-  > 인식됨(get_args 순회). generate_scenario를 이 방식으로 수정.
+  > 인식됨(get_args 순회). 당시 generate_scenario를 이 방식으로 수정 — sampling 제거 뒤엔
+  > Context를 받는 도구가 없고, 레지스트리 래퍼의 가드는 `tests/test_registry_scrub.py`의
+  > 합성 도구가 맡는다.
 - **Sampling:** `await ctx.session.create_message(messages=[...], max_tokens=...)`
-  로 서버가 클라이언트 LLM에 생성 요청 ✅ (단 Claude Desktop 미지원)
+  로 서버가 클라이언트 LLM에 생성 요청 — API는 있으나 **Claude 클라이언트 미지원 + 스펙
+  deprecated**(아래). 이 서버는 쓰지 않는다(2026-12 제거).
 - **Lifespan:** `@asynccontextmanager` lifespan으로 시작/정리 — 브라우저 기동·종료
   관리에 사용, `finally`에서 cleanup ✅
 
-**MCP Sampling 가용성** — MCP 사양/지원 현황
-- sampling은 **옵셔널 client capability**(클라이언트가 선언해야 동작), 인간 승인 권장,
-  **Claude Desktop 미지원** ✅ → generate_scenario는 키트 fallback이 기본 경로
+**MCP Sampling 가용성** — MCP 사양/지원 현황 (2026-12 재검증)
+- sampling은 **옵셔널 client capability**(클라이언트가 선언해야 동작), 인간 승인 권장.
+- Anthropic 커넥터 문서(claude.com/docs/connectors/building): "Claude doesn't yet support
+  these MCP features … Sampling" — claude.ai·Desktop·모바일·Cowork·Claude Code가 같은 커넥터
+  인프라를 쓴다고 명시 ✅
+- MCP 스펙 2026-07-28 changelog: Roots·Sampling·Logging **deprecated**(SEP-2577,
+  "integrate directly with LLM provider APIs instead of Sampling", ≥12개월 deprecation 창,
+  신규 구현은 채택하지 말 것) ✅
+- mcp 1.30 `ServerSession.create_message`는 tools를 쓰지 않는 요청엔 클라이언트 능력을 확인하지
+  않고 그대로 `sampling/createMessage`를 보낸다(소스 확인) → 미지원 클라이언트엔 호출마다 실패할
+  요청이 나간다. ⇒ `generate_scenario`의 sampling 분기를 제거(항상 키트 반환).
 
 **Playwright (Python)** — playwright.dev / microsoft/playwright docs
 - `page.accessibility.snapshot()` **deprecated** → `locator.aria_snapshot()`(YAML) ✅ (정정)
@@ -996,6 +1004,31 @@ dict(`cookies`,`origins`)를 반환하고 `new_context(storage_state=<dict>)`가
   실측은 합성 도구로 — `tests/test_registry_scrub.py`). 그래서 `_with_scrub`은 `typing.get_type_hints`로
   평가한 `__signature__`를 직접 게시한다 ✅
 
+**최신성 점검(2026-12)에서 확인·실측한 사실** — pyproject·CI·주석이 여기에 맞춰져 있음
+- **mcp 하한 `>=1.22`(실측):** 단위 레인(비-브라우저 328개)을 구버전 SDK로 돌림 — 1.2~1.9는
+  2건 실패(도구 스키마 동일성·`Context` 주입)에 `outputSchema` 없음(구조화 출력은 1.10부터),
+  1.10·1.12는 `Context | None` 주입 1건 실패, 1.16~1.21은 통과. 다만 현재 pydantic(2.14.4)에선
+  **≤1.21이 import 단계에서 실패**(`pydantic._internal._typing_extra.eval_type_backport` 제거)
+  → 오늘의 해석기로 쓸 수 있는 최소가 **1.22.0**: 단위 328 + 브라우저 271 전부 통과(측정 시점 599개).
+  CI `oldest` 레인이 이 핀을 지키고 `tests/test_packaging.py`가 pyproject 하한과 핀의 어긋남을
+  잡는다.
+- **mcp 2.x는 import가 깨진다:** `mcp.server.fastmcp` 제거 → `mcp.server.mcpserver.MCPServer`
+  (옛 경로는 마이그레이션 안내가 붙은 `ModuleNotFoundError`) — `<2` 캡의 근거. 스크래치 복사본
+  스파이크(2.3.0): import 3줄(`server.py`·`screenshot.py`·`generate.py`)만 바꾸면 도구 37개 등록,
+  `ctx` 비노출·outputSchema 7개 유지, 단위 325/328 — 실패 3건은 테스트가 읽는 `inputSchema`가
+  v2에선 `input_schema`라서(제품 코드 아님). 미측정: v2 브라우저 레인·실제 stdio 핸드셰이크.
+  `MCPServer(version=)`을 지원하고, 미지정 시 serverInfo.version은 빈 문자열(v1은 SDK 버전).
+- **Claude 클라이언트 한도(Anthropic 커넥터 문서):** claude.ai·Desktop은 도구 호출당 **240초**,
+  결과 약 **150,000자**. 원격 커넥터 안내 문서라 로컬 stdio에 그대로 적용되는지는 미확인.
+  `run_scenario`는 전체 리포트를 인라인 반환 — 스텝당 약 520~640자(실측: 51스텝 27,639자,
+  201스텝 105,148자)이고 총 시간 예산은 없다.
+- **MCP 스펙 2026-07-28:** `initialize`·프로토콜 세션 제거(무상태, `server/discover`가 stdio
+  하위호환 프로브), 도구 annotations는 "신뢰하지 않는 힌트"(클라이언트 MUST). v1 SDK(1.30)는
+  2025-11-25까지 — Claude Desktop이 어느 개정으로 협상하는지는 미확인.
+- **pytest-asyncio 1.5:** `asyncio_default_fixture_loop_scope` 미설정이면 매 실행 DeprecationWarning.
+  허용값은 `function|class|module|package|session|fixture-scope`(소스 확인) — 우리 async 픽스처는
+  전부 function 스코프(module 스코프 픽스처 3개는 동기)라 `function`이 동작을 바꾸지 않는다.
+
 **MCP Prompts** — `@mcp.prompt(name=, description=)` 데코레이터, 문자열 인자 → 문자열
 반환이 user 메시지로 직렬화, 인자는 클라이언트에 `PromptArgument`로 노출 ✅
 (슬래시 명령 ui-test/ui-scenario/ui-login/ui-generate/ui-sync)
@@ -1011,7 +1044,7 @@ PRD 보안 제약(로컬 전용·자격증명 마스킹·외부 전송 없음) �
 
 **확인된 방어**
 - **로컬 전용:** stdio transport, 대상 URL 접근 외 아웃바운드 없음. 텔레메트리/phone-home
-  없음. sampling은 클라이언트(로컬 LLM)로만 향함.
+  없음. 서버는 LLM을 호출하지 않는다(sampling 경로 없음).
 - **HTML 리포트 XSS 안전:** 페이지 유래 콘텐츠(콘솔/네트워크/타이틀/actual/a11y/메타)는
   전부 `html.escape` 처리 — 악성 페이지의 `<script>`가 리포트 열람 시 실행되지 않음
   (test_security로 회귀 고정).

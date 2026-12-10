@@ -98,7 +98,7 @@ dom은 password/hidden의 value 미출력. 검증: `tests/test_snapshot_masking.
 | O4 | README.ko.md 환경변수 표에 13개 누락(프록시·`VIEWPORT`·`DOWNLOAD_DIR`…). 도구 6개·`/ui-explore`는 이번에 보강 | 실측 |
 | O5 | `config.redact_url`(프록시 계정)과 `secrets.redact_url`(요청 자격증명)이 **같은 이름·다른 동작** | 정적 |
 | O6 | `save_state`가 쿠키 파일을 기본 umask로 쓴 뒤 `chmod 0600`(짧은 노출 창). `os.open(..., 0o600)`로 생성하는 편이 안전 | 정적 |
-| O7 | 분류자에 3.12까지 명시, CI는 **3.11만** 실행(로컬 3.13은 통과) | 정적 |
+| O7 | ~~분류자에 3.12까지 명시, CI는 **3.11만** 실행(로컬 3.13은 통과)~~ ✅ 해결(2026-12-10): 분류자에 3.13 추가 + CI `unit-newer-python`(3.12/3.13) 레인 | 정적 |
 | O8 | CI의 Windows/macOS 브라우저 레인은 YAML 문법만 확인 — 한 번도 실행되지 않음(`experimental`) | 정적 |
 | O9 | 이력 JSON 쓰기가 원자적이지 않음(동일 시나리오 동시 실행 시 경합) | 정적 |
 
@@ -171,6 +171,6 @@ dom은 password/hidden의 value 미출력. 검증: `tests/test_snapshot_masking.
 1. ~~**O1** — 레지스트리 단일 지점에서 도구 결과를 깊이 스크럽 + `page_url`/네트워크 URL에 `redact_url`~~ ✅ **완료**(§2 O1 후속 수정). 남은 갭은 거기에 정리.
 2. **문서 드리프트 가드** — "레지스트리의 모든 도구·프롬프트가 README(영/한)에 있는가" 테스트 + README.ko 환경변수 표 동기화(O4).
 3. **결정 필요**: `ALLOWED_HOSTS` 설정 시 `ALLOW_FILE_URLS` 기본값을 false로 연동할지(F5-a) — 안전하지만 로컬 픽스처 사용 흐름이 바뀐다.
-4. CI에 Python 3.12/3.13 추가 + 분류자 정리(O7), `serverInfo.version` 정정(O3), `save_state` 원자적 0600 생성(O6).
+4. ~~CI에 Python 3.12/3.13 추가 + 분류자 정리(O7)~~ ✅ 완료(2026-12-10), `serverInfo.version` 정정(O3), `save_state` 원자적 0600 생성(O6).
 5. 앞선 회고의 MCP 백로그 P1: 스토리지 시드/어서션 스텝, 상태 기반 a11y, 커버리지 리포트, strict-mode 위반 진단.
 6. **독립 리뷰 1회**(사람 또는 다른 에이전트) — 특히 `guard.py`와 `secrets.py`.

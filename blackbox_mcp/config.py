@@ -109,7 +109,10 @@ class Config:
     report_dir: Path
     scenario_dir: Path
     # Per-step selector resolution budget (ms); the whole fallback chain must
-    # finish within the MCP 30s tool timeout. Raise for slow real sites.
+    # finish well inside ONE tool call. Anthropic documents 240 s per call on
+    # claude.ai/Desktop (remote-connector docs; a local stdio server's limit is
+    # not documented) and run_scenario has no total budget, so slow steps add up.
+    # Raise for slow real sites. (DESIGN §13)
     selector_timeout_ms: int
     # Default navigation wait condition.
     default_wait_until: str

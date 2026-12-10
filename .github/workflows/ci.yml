@@ -49,6 +49,42 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: python -m pytest -q -m "not browser"
 
+  # The classifiers promise 3.12/3.13 but every other lane runs 3.11. Linux only
+  # (cheapest runner) — `unit` above already spreads 3.11 across the three OSes.
+  unit-newer-python:
+    name: unit (py${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - run: python -m pytest -q -m "not browser"
+
+  # Floor check: pyproject declares `mcp>=X`, which is only a claim until something
+  # installs exactly X and runs the suite (it used to say 1.2.0 while the code needed
+  # >=1.22 — DESIGN §13). tests/test_packaging.py fails if this pin and the pyproject
+  # floor drift apart; raise both together.
+  oldest:
+    name: unit (oldest mcp)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -e ".[dev]" "mcp==1.22.0"
+      - run: python -m pytest -q -m "not browser"
+
   # Full lane: everything, with real Chromium (integration + E2E + modes).
   # Claude Desktop is a Windows/macOS client, so the browser-backed suite must
   # hold there too (file:// URLs, paths, process/signal handling, launch args

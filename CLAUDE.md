@@ -47,7 +47,7 @@ GitHub Release 발행 또는 Actions `Release → Run workflow`).
 
 ## 함정(Gotchas)
 - 시스템 Python `pip install`은 PyJWT RECORD 충돌로 실패 → **venv 필수**.
-- Chromium 다운로드 ~150MB. Phase 1 착수 시 환경 가능 여부 먼저 확인.
+- Chromium 다운로드 ~150MB — 첫 설치가 느릴 수 있다(CDN이 막힌 환경은 아래 CDN 항목).
 - `BrowserType.executable_path`는 "설치 여부"가 아니라 "기대 경로" → `os.path.exists()`로 확인.
 - 4xx/5xx는 `requestfailed`가 아니라 `response`(status≥400)로 잡힌다.
 - **잡히지 않은 JS 예외/미처리 rejection은 `console` 이벤트로 오지 않는다** — `pageerror`
