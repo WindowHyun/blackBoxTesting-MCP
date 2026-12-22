@@ -37,6 +37,37 @@ A1·A2·A3·A4(주석)·A6 + 샘플링 분기 삭제: `mcp>=1.22,<2` · 3.13 cla
 4. **워크플로 액션 메이저가 최신인지**: `actions/checkout@v4` · `actions/setup-python@v5` ·
    `actions/upload-artifact@v4` · `actions/download-artifact@v4` · `pypa/gh-action-pypi-publish@release/v1`.
    저장소 범위 밖이라 **미조회**.
+5. **Claude Desktop이 서버 프로세스를 대화 간 공유하는지**(`DESIGN.md §12` 미해결 2). 이 서버는 프로세스 전역
+   브라우저 세션·recorder(`DESIGN.md §3.1`)라서, Desktop이 서버 프로세스 하나를 모든 대화가 공유하면 대화 A의
+   브라우저 상태·기록이 대화 B에 섞인다. 읽은 Desktop·MCPB 문서에는 프로세스의 시작·종료 시점과 공유 여부가
+   없다(**미확인**). Claude Desktop이 있는 머신이 필요하다(이 컨테이너에선 불가).
+   - 방법: 서버를 Desktop에 등록(README 설치 A) → 대화 1에서 `navigate`로 임의 페이지에 이동 → **새 대화 2**에서
+     `list_tabs`(`index`·`url`·`title` 반환)를 호출해 대화 1의 탭·URL이 보이는지 본다. 보이면 공유, 비어 있으면
+     대화(또는 연결)별 프로세스. 보조로 Desktop 로그의 서버 시작 횟수를 본다(로그 경로는 검색 요약에서 본 값이라
+     직접 확인하지 못했다 — macOS `~/Library/Logs/Claude`, Windows `%LOCALAPPDATA%\Claude\logs`의
+     `mcp-server-<이름>.log`).
+   - 공유면: 섞임을 막으려면 명시적 세션 핸들(스펙 2026-07-28 비규범 지침) 도입을 설계하거나, 당장은 "한 번에 한
+     대화만"을 README에 제약으로 명시한다. 결정은 `DESIGN.md §12` 미해결 2.
+   - 비공유면 현 구조를 유지할 수 있다. 다만 프로세스가 동시에 여럿 뜬다면 영구 프로필
+     (`~/ui-blackbox/chrome-profile`, `use_real_browser`)과 출력 디렉터리(`~/ui-blackbox/`)를 같이 쓰므로 충돌
+     여부도 함께 본다(추정이며 미확인).
+6. **`uv`형 MCPB 스파이크**(`DESIGN.md §12` 미해결 3). README는 비개발자(QA·기획자)를 겨냥하는데 설치가 JSON
+   편집 + `uvx`(uv 설치 필요)다. MCPB는 단일 클릭 설치 경로이고 매니페스트에 `server.type: "uv"`가 있다(문서:
+   의존성을 `pyproject.toml`로 호스트가 uv로 설치하고 pydantic 같은 컴파일 의존성도 처리). 그러나 ① 같은 문서에서
+   `uv` 예시는 manifest_version 0.4인데 헤더는 0.3이고 ② Desktop이 uv형을 실제로 어떻게 다루는지는 읽은 페이지에
+   없다(**미확인**). macOS·Windows의 Claude Desktop이 필요하다(문서: Desktop은 `darwin`·`win32`).
+   - 범위: 제품 코드는 건드리지 않고 스크래치 디렉터리에서 `manifest.json`(`server.type: "uv"`, `user_config`로
+     `HEADLESS` 등 환경변수 매핑, `platforms`)을 쓰고 `mcpb pack`으로 `.mcpb`를 만들어 Desktop에 설치한다.
+     필드명·명령은 `MANIFEST.md`와 `claude.com/docs/connectors/building/mcpb`로 먼저 확인할 것
+     (`npm install -g @anthropic-ai/mcpb`·`mcpb init`·`mcpb pack`은 검색 요약에서 본 값이라 직접 확인하지 못했다).
+   - 볼 것: (a) **uv가 없는 깨끗한 머신**에서도 설치·기동되는가(비개발자 시나리오의 핵심). (b) 첫 실행의
+     Chromium 다운로드(~150MB): `ensure_chromium()`이 `mcp.run()` **이전**에 돌고(`server.py`) 설치 타임아웃
+     기본값은 `BROWSER_INSTALL_TIMEOUT_S`=300초라, 핸드셰이크 전에 Desktop의 시작 대기 시간(미확인)을 넘기면
+     "서버 연결 실패"로 보일 수 있다 — 넘기면 첫 브라우저 도구 호출 때 설치하는 지연 설치나 별도 설치 단계를 검토.
+     (c) `user_config`(`sensitive`)가 환경변수로 매핑되는 방식이, 시나리오가 임의 이름으로 쓰는 `${VAR}` 주입
+     규칙과 맞는가(매니페스트에 미리 선언한 항목만 매핑될 수 있음 — 미확인).
+   - 부정적 결과(Desktop이 uv형을 못 다룸·설치 실패)면 `uvx` JSON 설정을 유지하고 README의 uv 설치 안내를
+     보강하는 쪽으로 `DESIGN.md §12` 미해결 3을 닫는다.
 
 ---
 
@@ -171,13 +202,15 @@ A1·A2·A3·A4(주석)·A6 + 샘플링 분기 삭제: `mcp>=1.22,<2` · 3.13 cla
 2. mcp 2.x 이행 시 v1 호환을 유지할지 (E1).
 3. `ALLOW_FILE_URLS` 기본값 연동 (§2-D).
 4. C3·D 적용 전 모델 호출 평가의 과제 세트와 비용 한도 (§2-B).
+5. 서버 상태 모델(`DESIGN.md §12` 미해결 2)과 Desktop 배포 형태(미해결 3) — §1-5·§1-6의 확인 결과를 보고 결정.
 
 ## 4. 이 점검이 확인하지 못한 것
 - **Claude Desktop의 실제 동작**: annotations가 승인 프롬프트에 미치는 영향 · 로컬 stdio의 실제 도구 호출
   타임아웃(문서의 240초는 원격 커넥터 기준) · `instructions` 주입 여부 · 협상되는 프로토콜 개정(v1 SDK는
-  2025-11-25까지 지원, 스펙 2026-07-28은 `initialize`를 없앴다).
+  2025-11-25까지 지원, 스펙 2026-07-28은 `initialize`를 없앴다) · 서버 프로세스의 대화 간 공유 여부(§1-5).
 - **프롬프트·설명 변경이 모델 행동에 미치는 효과** — 이 점검은 모델을 호출하지 않았다(코드·SDK 호환·한도만 실측).
 - v2의 브라우저 레인과 실제 stdio 핸드셰이크.
+- `uv`형 MCPB의 실제 설치·기동, 그리고 첫 실행 Chromium 다운로드가 Desktop의 시작 대기 시간 안에 끝나는지(§1-6).
 - Windows/macOS: 새 레인 둘은 Linux 전용이고, 3.12/3.13의 Windows/macOS는 측정하지 않았다.
 - 점검 범위 밖: `.env`, 자격증명, 개인 키, 코딩 에이전트 설정·MCP 파일(그 안의 프롬프트·모델 ID).
 
