@@ -66,7 +66,8 @@ A1·A2·A3·A4(주석)·A6 + 샘플링 분기 삭제: `mcp>=1.22,<2` · 3.13 cla
   `save_recorded_as_scenario`)는 구현 때 도구별로 판단 — 덮어쓰기 가능 여부가 기준.
 - 검증: (1) 레지스트리 기반 가드 테스트 — 모든 도구가 `title`과 `readOnlyHint` 또는 `destructiveHint`를 명시,
   (2) 래퍼(`_with_recorder`/`_with_scrub`)를 거쳐도 `tools/list`에 annotations가 실려 나옴(실제 stdio
-  핸드셰이크로도 1회), (3) `tools/list` 크기 재측정(지금 도구 37개, 정의 합계 20,449자).
+  핸드셰이크로도 1회), (3) `tools/list` 크기 재측정(지금 도구 37개, 전체 객체 합 21,573자 —
+  측정 정의는 `DESIGN.md §13`의 "도구 정의 규모"; 문자 수이며 토큰 수가 아니다).
 - **미확인**: 힌트로 Claude Desktop의 승인 프롬프트가 실제로 줄어드는지 — Desktop에서만 확인 가능.
 
 **C2. 값 목록을 스키마로 (현재 파라미터 설명 0/87, enum 0)**

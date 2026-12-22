@@ -826,6 +826,13 @@ maxlength·select 옵션·accept)과 구조(링크·표·모달·iframe)에서 �
 **미해결 (추가 검토 필요)**
 1. **Q1 트리밍 수치** — Phase 1 실측 후 확정. (네이티브 `depth`/`mode="ai"` +
    `_MAX_CHARS` 안전장치 방향은 §8에서 확정, 구체 수치만 미정.)
+2. **서버 상태 모델** — 프로세스 전역 단일 세션·recorder(§3.1 싱글톤)를 유지할지, 명시적 세션
+   핸들을 도입할지. MCP 스펙 2026-07-28의 비규범 지침은 암묵적 연결 상태에 기대지 말고 생성
+   도구가 돌려준 핸들을 쓰라고 한다(§13). stdio 단일 클라이언트에선 지금 구조로 동작하며,
+   Claude Desktop이 서버 프로세스를 대화 간 공유하는지 확인한 뒤 결정한다(공유면 대화끼리
+   브라우저·기록이 섞일 수 있다).
+3. **Desktop 배포 형태** — `uvx` JSON 설정만 둘지, MCPB(`server.type: "uv"`)를 병행할지.
+   실제 설치·기동과 첫 실행 Chromium 다운로드 vs 시작 대기 시간을 스파이크로 확인한 뒤 결정(§13).
 
 **결정 완료**
 - **generate_scenario 분업 모델** — 서버는 페이지 구조/작성 키트를 반환하고
@@ -833,6 +840,15 @@ maxlength·select 옵션·accept)과 구조(링크·표·모달·iframe)에서 �
 - **버퍼 클리어 정책** — navigate는 누적/유지, 명시적 초기화는 `reset_session`. (§3.3)
 - **리포트 형식·강화** — JSON/MD/HTML(SM-04) + SM-05~09 항목·스키마 확정. (§5.3·§6)
 - **a11y 스냅샷 API / sampling 가용성 / Playwright 핀(≥1.60)** — §13 검증 반영.
+- **서버 형태: MCP(대화형 조작) + CLI(CI·회귀) 분리 유지** — 2026-12-22 점검, 근거 §13.
+  브라우저 조작은 "Claude가 접근해야 하는 것"이라 MCP가 맞다(Anthropic: 접근은 MCP, 절차 지식은
+  스킬). Playwright 공식 문서도 탐색형 루프는 MCP, 셸이 있는 코딩 에이전트는 CLI로 나눈다.
+  회귀·CI는 MCP 없이 `ui-blackbox`(§7.1)가 맡아 이미 분리돼 있고, 도구 정의 규모는 표준
+  Playwright MCP와 같은 수준이라 형태를 바꿀 사유가 아니다. **스킬은 MCP의 대체가 아니라
+  보완**이다 — 절차·승인 규칙을 스킬로 옮길지는 미정(효과 미측정).
+  남은 어긋남(후속, `docs/NEXT-STEPS-2026-12-10.md`): ① 프로세스 전역 암묵 상태(위 미해결 2)
+  ② 도구 `title`·annotations 부재 ③ 절차 지식이 도구 설명·프롬프트에 섞임 ④ Desktop 설치가
+  JSON 편집+`uvx`(위 미해결 3) ⑤ `run_scenario`의 총 시간 예산 부재.
 
 ---
 
@@ -1028,6 +1044,73 @@ dict(`cookies`,`origins`)를 반환하고 `new_context(storage_state=<dict>)`가
 - **pytest-asyncio 1.5:** `asyncio_default_fixture_loop_scope` 미설정이면 매 실행 DeprecationWarning.
   허용값은 `function|class|module|package|session|fixture-scope`(소스 확인) — 우리 async 픽스처는
   전부 function 스코프(module 스코프 픽스처 3개는 동기)라 `function`이 동작을 바꾸지 않는다.
+
+**MCP 형태 적합성 점검(2026-12-22)에서 확인한 사실** — §12 "서버 형태" 결정의 근거
+(따옴표는 읽은 페이지의 원문. "미확인"은 읽은 페이지에 없었거나 직접 확인하지 못한 것)
+- **Anthropic — 스킬 vs MCP**(claude.com/blog/extending-claude-capabilities-with-skills-mcp-servers,
+  2025-12-19) ✅: "If you're explaining how to do something, that's a skill. If you need Claude to
+  access something, that's MCP." / "Let MCP handle connectivity, and let skills handle
+  presentation, sequencing, and workflow logic." 비교표: MCP는 "Definitions loaded upfront",
+  스킬은 "Loads on-demand, preserving context". 브라우저 자동화·상태를 가진 도구는 그 페이지에 없음.
+- **Playwright 공식 — CLI vs MCP**(playwright.dev/agent-cli/introduction, microsoft/playwright-cli
+  README) ✅: "Best for" — CLI는 "Coding agents (Claude Code, Copilot) working with large
+  codebases", MCP는 "Specialized agentic loops, exploratory automation". "Token cost" — CLI
+  "Lower — concise CLI output, skills loaded on demand", MCP "Higher — tool schemas + snapshots
+  in context". README는 MCP가 "persistent state"가 이로운 루프(탐색형 자동화·self-healing 테스트·
+  장시간 자율 워크플로)에 남는다고 하고, CLI도 데몬으로 브라우저 상태를 유지한다(세션 내 쿠키
+  보존, 헤드리스는 1시간 무입력 시 종료). **벤더 문서의 권고이지 측정값이 아니다.**
+- **GitHub gh-aw 글**(github.github.com/gh-aw/blog/2026-09-01-why-playwright-cli-replaces-playwright-mcp,
+  "Why the Built-In Playwright Tool Is Now CLI-Only") ✅: 러너에서 셸로 CLI를 부르는 환경. 이유(토큰
+  "all of that schema has to be paid for in tokens on every turn"·공격면·localhost 네트워킹)는
+  전부 주장이고 페이지에 수치가 없다 → 이 결정의 근거로 쓰지 않았다.
+- **MCP 스펙 2026-07-28**(modelcontextprotocol.io/specification/2026-07-28/server/index·tools) ✅:
+  Tools "Model-controlled", Prompts "User-controlled", Resources "Application-controlled".
+  "there SHOULD always be a human in the loop with the ability to deny tool invocations." /
+  "clients MUST consider tool annotations to be untrusted unless they come from trusted servers."
+  클라이언트는 도구 호출 타임아웃을 구현해야 한다(SHOULD) — 진행 알림·취소는 그 페이지에 없음.
+  "Stateful Tools"(비규범): "MCP has no protocol-level session, so a server cannot rely on implicit
+  per-connection state." — 생성 도구가 돌려준 명시적 핸들을 이후 호출의 인자로 넘기는 패턴을
+  권장. `tools/list`는 연결별로 달라지면 안 된다("MUST NOT vary per-connection") — 이 서버의
+  목록은 시작 시 고정이라 해당 없음.
+- **Claude Desktop·MCPB**(claude.com/docs/connectors/building/mcpb,
+  support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop) ✅:
+  MCPB는 "a zip archive containing a local MCP server and a `manifest.json`", 설치는 "in a single
+  click". 서버는 stdio로 로컬에서 돌며 "local files, locally installed tools, and systems behind
+  the user's firewall"에 닿는다. 플랫폼은 macOS·Windows, 런타임은 Node.js·Python·바이너리(Node는
+  Desktop에 내장). **읽은 페이지에 없음(미확인):** 서버 프로세스의 시작·종료 시점과 대화 간 공유
+  여부, 도구 승인 프롬프트, 도구 수 한도, annotations 처리.
+- **MCPB 매니페스트**(github.com/modelcontextprotocol/mcpb `MANIFEST.md`, "Current version: 0.3") ✅:
+  `server.type`은 `node`·`python`·`binary`·`uv` 4종. `python`은 "All dependencies must be bundled"
+  이고 README는 "Cannot portably bundle compiled dependencies (e.g., pydantic, which the MCP Python
+  SDK requires)"라고 한다. `uv`는 "Python server using UV runtime (v0.4+)" — 의존성은
+  `pyproject.toml`로 호스트가 uv로 설치하고 컴파일 의존성도 처리한다. 문서 내 불일치: `uv`
+  예시는 manifest_version 0.4인데 헤더는 0.3. `user_config`(`sensitive`·환경변수 매핑)를 지원하고
+  `tools`/`prompts`는 정적 선언, resources는 매니페스트에 없다.
+
+**도구 정의 규모 — 이 서버 vs 표준 Playwright MCP (실측)** — 같은 클라이언트(mcp 1.30.0
+`stdio_client`)로 각 서버의 `tools/list`를 받아, 각 Tool을 아래 방식으로 직렬화한 문자 수를 합산
+(Linux, 서버 기동 직후·브라우저 호출 없이). 직렬화: `model_dump(mode="json", by_alias=True, exclude_none=True)`
+→ compact JSON(`separators=(",", ":")`, `ensure_ascii=False`).
+
+| | 이 서버 | `@playwright/mcp` 0.0.88(기본 설정) |
+|---|---|---|
+| 도구 / 프롬프트 | 37 / 6 | 25 / 0 |
+| 전체 객체 합 | 21,573자 | 21,831자 |
+| name+description+inputSchema만 | 20,251자 | 19,136자 |
+| `title` / annotations | 0/37 / 0/37 | 25/25 / 25/25 |
+| `outputSchema` | 7개(1,210자) | 없음 |
+| `serverInfo.version` | `1.30.0`(패키지 버전이 아니라 SDK 버전) | `1.67.0-alpha-2026-12-17` |
+
+→ 정의 규모는 표준 Playwright MCP와 같은 수준이다(전체 객체 기준 약 1% 차이, 도구는 12개 더 많음).
+"MCP는 스키마 비용이 크다"는 지적은 이 선택지 전체의 특성이지 이 서버만의 약점이 아니다.
+**문자 수이지 토큰 수가 아니다**(한글 비중이 높을수록 토큰/문자 비율이 커진다). `title`·annotations·
+`outputSchema`·파라미터 설명을 채우면 이 숫자도 늘어나므로, 후속 변경 때 같은 정의로 재측정할 것.
+
+**후속 확인(미확인)** — ① Claude Desktop이 서버 프로세스를 대화 간 공유하는지(공유면 프로세스 전역
+세션·recorder가 대화끼리 섞인다) ② `uv`형 MCPB가 Desktop에서 실제로 설치·기동되는지, 첫 실행
+Chromium 다운로드(`mcp.run()` 이전)가 Desktop의 시작 대기 시간 안에 끝나는지 ③ 로컬 stdio 도구
+호출의 실제 타임아웃·annotations가 승인 프롬프트에 주는 영향·`instructions` 주입(앞 블록과 동일)
+④ 토큰 수, 그리고 절차 지식을 스킬로 옮겼을 때의 모델 행동(모델 호출 평가 필요).
 
 **MCP Prompts** — `@mcp.prompt(name=, description=)` 데코레이터, 문자열 인자 → 문자열
 반환이 user 메시지로 직렬화, 인자는 클라이언트에 `PromptArgument`로 노출 ✅
