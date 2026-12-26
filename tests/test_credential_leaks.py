@@ -19,9 +19,11 @@ import pytest
 
 from blackbox_mcp import cli
 from blackbox_mcp.config import CONFIG
-from blackbox_mcp.testing import a11y, report, runner, secrets
+from blackbox_mcp.testing import a11y, export, report, runner, secrets
 from blackbox_mcp.tools import _registry
 from blackbox_mcp.tools.a11y import check_accessibility
+from blackbox_mcp.tools.analyze import analyze_page
+from blackbox_mcp.tools.assertion import assert_
 from blackbox_mcp.tools.generate import generate_scenario
 from blackbox_mcp.tools.interact import interact
 from blackbox_mcp.tools.snapshot import snapshot
@@ -58,6 +60,36 @@ def test_a_quoted_credential_element_is_masked(tag):
 ])
 def test_ordinary_text_is_left_exactly_as_it_was(text):
     assert secrets.redact_markup(text) is text
+
+
+@pytest.mark.parametrize("preview", [
+    f"locator resolved to <textarea>{SECRET}</textarea>",
+    f'locator resolved to <textarea id="t" disabled name="x">{SECRET}↵more</textarea>',
+    f'1) <textarea disabled>{SECRET}</textarea> aka get_by_text("{SECRET}")',
+    f'1) <textarea id="q"q">{SECRET}',                      # a tag nothing can parse
+    f'1) <section>…</section> aka get_by_text("Keys{SECRET}")',
+    f'2) <div>…</div> aka locator("div").filter(has_text="API key{SECRET}")',
+])
+def test_a_quoted_textarea_never_shows_its_content(preview):
+    assert SECRET not in secrets.redact_markup(preview)
+
+
+@pytest.mark.parametrize("text", [
+    '<textarea id="t" disabled></textarea>',
+    '<textareas name="q">custom element</textareas>',
+    '2) <h2>Keys</h2> aka get_by_role("heading", name="Keys")',
+    '3) <p class="w">x</p> aka get_by_text("x")',
+])
+def test_previews_with_nothing_to_hide_are_unchanged(text):
+    assert secrets.redact_markup(text) is text
+
+
+def test_a_typed_markup_payload_is_exported_exactly():
+    """The step is replayed: masking inside it would change what gets typed."""
+    payload = '<input type="password" value="x"> <b data-token="abc">'
+    step, _ = export.build_step("interact", {"action": "type", "selector": "#comment",
+                                             "value": payload})
+    assert step["value"] == payload
 
 
 def test_a_registered_secret_is_found_in_its_quoted_form(monkeypatch):
@@ -170,6 +202,48 @@ async def test_a_failed_action_on_an_ordinary_field_still_quotes_it(session, sho
     await session.page.set_content("<input id=q name=q value=shoes disabled>")
     result = await interact("type", "#q", "Typed-Literal-9")
     assert "Typed-Literal-9" in result["error"] and "shoes" in result["error"]
+
+
+_KEY_FORM = (f"<section><label>API key<textarea name=api_key disabled>{SECRET}</textarea>"
+             "</label></section><section><textarea></textarea></section>")
+
+
+@pytest.mark.parametrize("selector", ["css=textarea[name=api_key]", "css=section"])
+async def test_a_failed_action_quotes_no_textarea_content(session, short_timeout, selector):
+    await session.page.set_content(_KEY_FORM)
+    result = await interact("check", selector)
+    assert result["ok"] is False
+    assert SECRET[:8] not in result["error"]
+
+
+async def test_page_readers_leave_textarea_content_out(session, tmp_path):
+    page = tmp_path / "keys.html"
+    page.write_text(f"<meta charset=utf-8><main>{_KEY_FORM}<button>Save</button></main>",
+                    encoding="utf-8")
+    kit = await generate_scenario("save a key", page.as_uri())
+    analysis = await analyze_page()
+    outline = await snapshot(mode="dom")
+    for out in (kit, analysis, outline):
+        assert SECRET not in json.dumps(out, ensure_ascii=False)
+    assert "API key" in json.dumps(analysis, ensure_ascii=False)     # the label survives
+
+
+@pytest.mark.parametrize("markup", [
+    f"<input id=f name=password value='{SECRET}'>",       # "show password" turned on
+    f"<textarea id=f name=api_key>{SECRET}</textarea>",
+])
+@pytest.mark.parametrize("kind, expected", [("value_is", "x"), ("attribute", "value=x")])
+async def test_an_assertion_masks_a_field_named_like_a_credential(session, markup, kind,
+                                                                  expected):
+    await session.page.set_content(markup)
+    result = await assert_(kind=kind, target="css=#f", expected=expected)
+    assert result["passed"] is False and SECRET not in json.dumps(result)
+
+
+async def test_an_assertion_still_shows_an_ordinary_value(session):
+    await session.page.set_content("<input id=f name=city value=Busan>")
+    result = await assert_(kind="value_is", target="css=#f", expected="Seoul")
+    assert result["actual"] == "Busan"
 
 
 async def test_saved_report_of_a_failed_step_holds_no_password(session, short_timeout,

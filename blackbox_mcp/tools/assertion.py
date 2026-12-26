@@ -28,6 +28,20 @@ _PAGE_KINDS = {"text_visible", "element_visible", "url_is", "url_contains", "cou
 _ELEMENT_KINDS = {"text_equals", "value_is", "enabled", "disabled", "checked",
                   "unchecked", "attribute", "text_hidden", "element_hidden"}
 _KINDS = _PAGE_KINDS | _ELEMENT_KINDS
+
+
+async def _named_like_credential(loc) -> bool:
+    """The element's own name/id says credential, whatever the target looked
+    like: a password box after "show password", a textarea called api_key."""
+    try:
+        if await loc.count() == 0:
+            return False
+        for attr in ("name", "id"):
+            if is_sensitive_name(await loc.first.get_attribute(attr, timeout=_PROBE_MS) or ""):
+                return True
+    except Exception:
+        return False
+    return False
 # Kinds that cannot be evaluated without an `expected` value.
 NEEDS_EXPECTED = {"count", "text_equals", "value_is", "attribute"}
 
@@ -79,7 +93,8 @@ async def _element_check(root, kind: str, target: str, expected) -> tuple[bool, 
             # judged by the ELEMENT (type=password / autocomplete) AND by how the
             # target is named (#otp, [name=api_token] on a plain text input) — the
             # same two signals interact uses when it echoes what it typed.
-            secret = await _is_credential_field(loc) or is_sensitive_name(target)
+            secret = (is_sensitive_name(target) or await _is_credential_field(loc)
+                      or await _named_like_credential(loc))
             value = await el.input_value(timeout=_PROBE_MS)
             shown: object = mask_value(value) if secret else value
             return value == str(expected), shown, secret
@@ -92,7 +107,8 @@ async def _element_check(root, kind: str, target: str, expected) -> tuple[bool, 
             # placeholder — are not secret, so they stay readable.
             secret = is_sensitive_name(name) or (
                 name.lower() == "value"
-                and (is_sensitive_name(target) or await _is_credential_field(loc)))
+                and (is_sensitive_name(target) or await _is_credential_field(loc)
+                     or await _named_like_credential(loc)))
             if got is None:
                 shown = "(없음)"
             else:

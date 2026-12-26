@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from ..browser import get_session
 from ..tools.navigate import navigate
+from ._dom import TEXT_OF_JS
 from ._registry import tool
 
 # Roles implied by tag/type, used to suggest a role-based selector.
@@ -32,7 +33,7 @@ _INPUT_TYPE_ROLE = {
 }
 
 _COLLECT_JS = """
-() => {
+() => {""" + TEXT_OF_JS + """
   const sel = 'button, a[href], input, select, textarea, [role=button], [role=link], [role=textbox]';
   // el.value is a LABEL on submit/button/reset (<input type=submit value="로그인">)
   // but USER DATA everywhere else. Reading it unconditionally put whatever was
@@ -44,7 +45,7 @@ _COLLECT_JS = """
     const type = (el.getAttribute('type') || '').toLowerCase();
     const valueLabel = (el.tagName === 'INPUT' && LABEL_VALUE.has(type))
       ? (el.value || '') : '';
-    const name = (el.getAttribute('aria-label') || el.textContent ||
+    const name = (el.getAttribute('aria-label') || textOf(el) ||
                   el.getAttribute('placeholder') || valueLabel || '').trim().slice(0, 60);
     return {
       tag: el.tagName.toLowerCase(),

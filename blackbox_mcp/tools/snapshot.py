@@ -20,6 +20,7 @@ import re
 
 from ..browser import get_session
 from ..testing.secrets import is_sensitive_name, mask_field_values, scrub
+from ._dom import TEXT_OF_JS
 from ._registry import tool
 
 # Final safety net against context-blowing snapshots (chars).
@@ -27,7 +28,7 @@ _MAX_CHARS = 20000
 
 # dom mode: a compact structural/interactive outline (tag[testid]{role}: text).
 _DOM_OUTLINE_JS = """
-(el, maxNodes) => {
+(el, maxNodes) => {""" + TEXT_OF_JS + """
   const TAGS = new Set(['h1','h2','h3','h4','h5','h6','button','a','input','select',
     'textarea','nav','main','header','footer','form','label','section','article','li','img']);
   const lines = []; let count = 0;
@@ -41,18 +42,6 @@ _DOM_OUTLINE_JS = """
     if (e.tagName !== 'INPUT') return '';
     const t = (e.getAttribute('type') || '').toLowerCase();
     return LABEL_VALUE.has(t) ? (e.value || '') : (e.getAttribute('placeholder') || '');
-  };
-  // A textarea's textContent is its prefilled VALUE, and every ancestor's
-  // textContent includes it, so it is skipped on the way down as well.
-  const textOf = (e) => {
-    if (e.tagName === 'TEXTAREA') return '';
-    if (!e.querySelector('textarea')) return e.textContent;
-    let s = '';
-    for (const n of e.childNodes) {
-      if (n.nodeType === 3) s += n.nodeValue;
-      else if (n.nodeType === 1) s += textOf(n);
-    }
-    return s;
   };
   const txt = (e) => (e.getAttribute('aria-label') || valueOf(e) || textOf(e) ||
     e.getAttribute('alt') || '').trim().replace(/\\s+/g, ' ').slice(0, 50);

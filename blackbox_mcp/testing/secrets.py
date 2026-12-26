@@ -137,6 +137,14 @@ def scrub(text):
     values inside quoted element previews are masked (:func:`redact_markup`)."""
     if not isinstance(text, str) or not text:
         return text
+    return redact_markup(unresolve(text))
+
+
+def unresolve(text: str) -> str:
+    """Put ${VAR} placeholders back where a resolved secret value appears.
+
+    Only that: for data that will be replayed (a saved scenario step), where
+    masking anything else would change what the replay does."""
     # Longest value first: when one secret is a prefix/substring of another
     # (PW="abc", TOKEN="abcdef"), replacing the short one first would mangle
     # the long one into "${PW}def" and leak its tail.
@@ -146,7 +154,7 @@ def scrub(text):
         for form in (val, val.replace("\\", "\\\\").replace('"', '\\"')):
             if form in text:
                 text = text.replace(form, placeholder)
-    return redact_markup(text)
+    return text
 
 
 def scrub_deep(obj):
@@ -271,9 +279,32 @@ _TAG_ATTR = re.compile(r'\s([\w:-]+)="')
 _CREDENTIAL_TAG = re.compile(r'\stype="(?:password|hidden)"|\sautocomplete="[^"]*password',
                              re.IGNORECASE)
 _TAG_LABELS = re.compile(r'\s(?:name|id|aria-label|placeholder|data-testid)="([^"]*)"')
+# A textarea's preview shows its CONTENT, which is its value — and often nothing
+# in the tag says what kind of value, so all of it is masked.
+_TEXTAREA = re.compile(r"<textarea(?=[\s>])")
+_TEXTAREA_OPEN = re.compile(r'<textarea(?:\s+[\w:-]+(?:="[^"]*")?)*\s*>')
+
+
+def _redact_textarea(line: str) -> str:
+    tag = _TEXTAREA.search(line)
+    if tag is None:
+        return line
+    opening = _TEXTAREA_OPEN.match(line, tag.start())
+    if opening is None:                 # an odd or cut-off tag: nothing after it is safe
+        return line[:tag.end()] + " " + _MASK + "…"
+    end = opening.end()
+    if end == len(line) or line.startswith("</textarea>", end):
+        return line
+    return line[:end] + _MASK + "…"
+
+
+# A container's preview hides its children ("…"), but the locator Playwright
+# suggests beside it quotes their text — textarea contents included.
+_TEXT_HINT = re.compile(r'(>…</[\w:-]+> aka .*?(?:get_by_text\(|has_text=))".*"')
 
 
 def _redact_tag_line(line: str) -> str:
+    line = _redact_textarea(_TEXT_HINT.sub(rf'\1"{_MASK}"', line))
     tag = _TAG_OPEN.search(line)
     if tag is None:
         return line
@@ -289,7 +320,7 @@ def _redact_tag_line(line: str) -> str:
 
 def redact_markup(text: str) -> str:
     """Mask credential values in any HTML element quoted inside ``text``."""
-    if "<" not in text or '="' not in text:
+    if "<" not in text or not ('="' in text or "<textarea" in text or ">…</" in text):
         return text
     lines = text.split("\n")
     redacted = [_redact_tag_line(line) for line in lines]

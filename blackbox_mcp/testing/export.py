@@ -156,10 +156,11 @@ def build_step(tool_name: str, bound: dict[str, Any], *,
             step["value"] = _placeholder_for(val, str(step.get("selector", "")))
 
     # Values the run already resolved from ${VAR} (URLs/tokens that leaked into a
-    # literal): same scrub the report applies.
+    # literal) go back to their placeholder. Nothing else is rewritten: the step
+    # is replayed, so a typed payload must stay exactly what was typed.
     for key, v in list(step.items()):
         if isinstance(v, str):
-            step[key] = secrets.scrub(v)
+            step[key] = secrets.unresolve(v)
     return step, None
 
 

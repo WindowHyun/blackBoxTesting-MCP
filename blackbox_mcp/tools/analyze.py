@@ -19,12 +19,13 @@ from __future__ import annotations
 
 from ..browser import get_session
 from ..testing import casegen
+from ._dom import TEXT_OF_JS
 from ._registry import tool
 from .generate import _suggest_selector
 from .navigate import navigate
 
 _ANALYZE_JS = """
-(body, limit) => {
+(body, limit) => {""" + TEXT_OF_JS + """
   const doc = body.ownerDocument, win = doc.defaultView;
   const txt = (s) => (s || '').replace(/\\s+/g, ' ').trim();
   const cut = (s, n) => { s = txt(s); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
@@ -39,14 +40,14 @@ _ANALYZE_JS = """
     const by = el.getAttribute('aria-labelledby');
     if (by) {
       const t = by.split(/\\s+/).map(i => doc.getElementById(i)).filter(Boolean)
-        .map(n => n.textContent).join(' ');
+        .map(textOf).join(' ');
       if (txt(t)) return cut(t, 60);
     }
     if (el.id) {
       const l = doc.querySelector('label[for="' + CSS.escape(el.id) + '"]');
-      if (l) return cut(l.textContent, 60);
+      if (l) return cut(textOf(l), 60);
     }
-    const wrap = el.closest('label'); if (wrap) return cut(wrap.textContent, 60);
+    const wrap = el.closest('label'); if (wrap) return cut(textOf(wrap), 60);
     return '';
   };
   const num = (v) => (v === null || v === '' || isNaN(Number(v))) ? null : Number(v);
