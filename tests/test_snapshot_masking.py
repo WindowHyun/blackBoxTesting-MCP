@@ -52,10 +52,12 @@ async def test_dom_skips_hidden_input_values(form):
 
 
 async def test_ordinary_field_values_stay_visible(form):
-    """Targeted, not blanket: the evidence in a normal field must survive."""
+    """Targeted, not blanket: a typed value is checked in the a11y snapshot, so an
+    ordinary field's value must survive there. The dom outline is a structural map
+    and prints no typed value at all."""
     await interact("type", "#zip", "06236")
     assert '"우편번호": "06236"' in await snapshot(mode="a11y")
-    assert "input: 06236" in await snapshot(mode="dom")
+    assert "06236" not in await snapshot(mode="dom")
 
 
 def test_protect_is_pure_and_precise():
