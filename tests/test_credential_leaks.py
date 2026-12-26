@@ -1,0 +1,220 @@
+"""A password the model never typed must not come back to it.
+
+Three ways it did, found by reading every place page content is turned into text:
+
+- the a11y snapshot prints a field's current value, and only fields with a
+  credential-like NAME were masked, so an unlabeled or oddly labeled password
+  field (prefilled, autofilled) showed its value;
+- axe names a node by its value: ``input[value="hunter2"]``;
+- Playwright quotes the element, and the text being typed, in error messages,
+  which reach tool replies and saved reports.
+
+Each leak test has a negative control: ordinary values stay readable.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from blackbox_mcp import cli
+from blackbox_mcp.config import CONFIG
+from blackbox_mcp.testing import a11y, report, runner, secrets
+from blackbox_mcp.tools import _registry
+from blackbox_mcp.tools.a11y import check_accessibility
+from blackbox_mcp.tools.generate import generate_scenario
+from blackbox_mcp.tools.interact import interact
+from blackbox_mcp.tools.snapshot import snapshot
+
+SECRET = "Zq7-never-shown"
+
+
+# ── quoted elements in error text (pure) ─────────────────────────────────
+@pytest.mark.parametrize("tag", [
+    f'<input type="password" value="{SECRET}"/>',
+    f'<input id="pw" type="password" name="p" value="{SECRET}">',
+    f'<input type="hidden" name="csrf" value="{SECRET}"/>',
+    f'<input autocomplete="current-password" value="{SECRET}"/>',
+    f'<input name="api_key" value="{SECRET}"/>',
+    f'<input aria-label="비밀번호" value="{SECRET}"/>',
+    f'<div data-token="{SECRET}">…</div>',
+    # Nothing in a preview is escaped, and long previews are cut off.
+    f'<input type="password" value="a"b>c/{SECRET}"/>',
+    f'<input type="password" value="{SECRET}…',
+])
+def test_a_quoted_credential_element_is_masked(tag):
+    message = f"Call log:\n  - waiting for locator(\"#x\")\n    - locator resolved to {tag}"
+    out = secrets.scrub(message)
+    assert SECRET not in out and "***" in out
+    assert "waiting for locator(\"#x\")" in out
+
+
+@pytest.mark.parametrize("text", [
+    '<input type="text" name="q" value="shoes"/>',
+    '<input id="zip" value="06236"/>',
+    '<a href="/docs" data-testid="help">password help</a>',
+    'the value="x" of a < b is not markup',
+    "",
+])
+def test_ordinary_text_is_left_exactly_as_it_was(text):
+    assert secrets.redact_markup(text) is text
+
+
+def test_a_registered_secret_is_found_in_its_quoted_form(monkeypatch):
+    value = 'p@ss "q" \\z'
+    monkeypatch.setenv("QUOTED_PW", value)
+    secrets.resolve("${QUOTED_PW}")
+    try:
+        assert secrets.scrub(f"- textbox: {value}") == "- textbox: ${QUOTED_PW}"
+        assert secrets.scrub('- textbox: "p@ss \\"q\\" \\\\z"') == '- textbox: "${QUOTED_PW}"'
+    finally:
+        secrets.clear_registry()
+
+
+def test_scrub_deep_cleans_quoted_elements_with_nothing_registered():
+    secrets.clear_registry()
+    out = secrets.scrub_deep({"error": f'<input type="password" value="{SECRET}">', "n": 1})
+    assert SECRET not in out["error"] and out["n"] == 1
+
+
+# ── snapshot field values (pure) ─────────────────────────────────────────
+def test_mask_field_values_covers_every_way_a_value_is_printed():
+    text = "\n".join([
+        "- textbox: Ab1-plain",
+        '- textbox "label": Ab1-plain',
+        "  - text: Ab1-plain",
+        '- textbox: "4821"',
+        '- textbox [ref=e3]: "p@ss: \\"q\\""',
+        "- textbox: two words",
+        "- paragraph: you typed Ab1-plain",
+    ])
+    out = secrets.mask_field_values(text, {"Ab1-plain", "4821", 'p@ss: "q"', "two   words"},
+                                    set())
+    for leaked in ("Ab1-plain", "4821", "p@ss", "two words"):
+        assert leaked not in out
+
+
+def test_mask_field_values_only_touches_value_positions_for_named_fields():
+    text = "- textbox: Kim\n- heading: Kim's orders\n- text: Kimono"
+    out = secrets.mask_field_values(text, set(), {"Kim"})
+    assert out == "- textbox: ***\n- heading: Kim's orders\n- text: Kimono"
+
+
+# ── snapshot (browser) ───────────────────────────────────────────────────
+_FIELD_PAGES = {
+    "unlabeled": f"<input type=password value='{SECRET}'>",
+    "hint": f"<input type=password placeholder='6+ characters' value='{SECRET}'>",
+    "labeled": f"<label>Secret phrase<input type=password placeholder=h value='{SECRET}'></label>",
+    "autocomplete": f"<input autocomplete=new-password value='{SECRET}'>",
+    "revealed": f"<input name=password value='{SECRET}'>",       # "show password" turned on
+    "textarea": f"<textarea name=api_key>{SECRET}</textarea>",
+    "in a form": f"<form><textarea id=client_secret>{SECRET}</textarea></form>",
+    "shadow": "<div id=h></div><script>h.attachShadow({mode:'open'}).innerHTML="
+              f"'<input type=password value={SECRET}>'</script>",
+    "iframe": f"<iframe srcdoc='<input type=password value={SECRET}>'></iframe>",
+}
+
+
+@pytest.mark.parametrize("mode, depth", [("a11y", None), ("a11y", 20), ("dom", None)],
+                         ids=["a11y", "ai", "dom"])
+@pytest.mark.parametrize("case", list(_FIELD_PAGES))
+async def test_no_snapshot_prints_a_credential_field_value(session, case, mode, depth):
+    await session.page.set_content(_FIELD_PAGES[case])
+    if case == "iframe":
+        await session.page.frames[1].wait_for_selector("input")
+    text = await snapshot(mode=mode, depth=depth)
+    assert SECRET not in text
+
+
+async def test_ordinary_values_beside_a_password_stay_visible(session):
+    await session.page.set_content(
+        f"<input aria-label=City value=Busan><input type=password value='{SECRET}'>")
+    text = await snapshot(mode="a11y")
+    assert '"City": Busan' in text and SECRET not in text
+
+
+# ── accessibility findings ───────────────────────────────────────────────
+def test_axe_selectors_lose_field_values_and_url_tokens():
+    out = a11y._clean_target(f'input[value="{SECRET}"] a[href="/cb?token={SECRET}"] '
+                             f'div[data-token="{SECRET}"] li[data-id="7"]')
+    assert SECRET not in out
+    assert out == ('input[value="***"] a[href="/cb?token=***"] '
+                   'div[data-token="***"] li[data-id="7"]')
+
+
+async def test_accessibility_findings_do_not_carry_a_password(session):
+    await session.page.set_content(
+        f"<input type=password value='{SECRET}'><input type=password value=other>")
+    result = await check_accessibility()
+    assert result["findings"], "the unlabeled fields should be reported"
+    assert SECRET not in json.dumps(result, ensure_ascii=False)
+
+
+# ── errors ───────────────────────────────────────────────────────────────
+@pytest.fixture
+def short_timeout(monkeypatch):
+    monkeypatch.setattr("blackbox_mcp.tools.interact.CONFIG",
+                        type(CONFIG)(**{**vars(CONFIG), "selector_timeout_ms": 700}))
+
+
+@pytest.mark.parametrize("action, value", [("click", None), ("type", "Typed-Literal-9"),
+                                           ("type_keys", "Typed-Literal-9")])
+async def test_a_failed_action_quotes_no_password(session, short_timeout, action, value):
+    await session.page.set_content(f"<input id=f2 type=password value='{SECRET}' disabled>")
+    result = await interact(action, "#f2", value)
+    assert result["ok"] is False and "Timeout" in result["error"]
+    assert SECRET not in result["error"] and "Typed-Literal-9" not in result["error"]
+
+
+async def test_a_failed_action_on_an_ordinary_field_still_quotes_it(session, short_timeout):
+    await session.page.set_content("<input id=q name=q value=shoes disabled>")
+    result = await interact("type", "#q", "Typed-Literal-9")
+    assert "Typed-Literal-9" in result["error"] and "shoes" in result["error"]
+
+
+async def test_saved_report_of_a_failed_step_holds_no_password(session, short_timeout,
+                                                               tmp_path, monkeypatch):
+    monkeypatch.setattr(report, "CONFIG",
+                        type(CONFIG)(**{**vars(CONFIG), "report_dir": tmp_path}))
+    page = tmp_path / "locked.html"
+    page.write_text(f"<input id=f2 type=password value='{SECRET}' disabled>", encoding="utf-8")
+    result = await runner.run([
+        {"action": "navigate", "url": page.as_uri()},
+        {"action": "interact", "type": "type", "selector": "#f2", "value": "Typed-Literal-9"},
+    ], name="leak")
+    files = report.save(result, formats="all")
+    saved = "".join(p.read_text(encoding="utf-8") for p in map(type(tmp_path), files.values()))
+    assert result["summary"]["failed"] == 1
+    for leaked in (SECRET, "Typed-Literal-9"):
+        assert leaked not in json.dumps(result, ensure_ascii=False) and leaked not in saved
+
+
+async def test_an_exception_leaving_a_tool_is_scrubbed():
+    async def boom(selector: str) -> dict:
+        raise ValueError(f'resolved to <input type="password" value="{SECRET}">')
+
+    async def plain(selector: str) -> dict:
+        raise ValueError("nothing to hide")
+
+    with pytest.raises(RuntimeError) as hidden:
+        await _registry._with_scrub(boom)("#a")
+    assert SECRET not in str(hidden.value) and "ValueError" in str(hidden.value)
+    assert hidden.value.__suppress_context__          # the original is not chained on
+    with pytest.raises(ValueError, match="nothing to hide"):
+        await _registry._with_scrub(plain)("#a")      # untouched errors keep their type
+
+
+def test_a_scenario_that_blows_up_is_reported_without_the_password():
+    result = cli._errored_result("s", RuntimeError(
+        f'locator resolved to <input type="password" value="{SECRET}">'))
+    assert SECRET not in json.dumps(result, ensure_ascii=False)
+    assert "RuntimeError" in result["steps"][0]["actual"]
+
+
+async def test_a_prefilled_password_stays_out_of_a_generated_scenario(session, tmp_path):
+    page = tmp_path / "login.html"
+    page.write_text(f"<input id=pw type=password value='{SECRET}'><button>Log in</button>",
+                    encoding="utf-8")
+    out = await generate_scenario("check the login", page.as_uri())
+    assert out["kit"]["interactive_elements"], "the form should have been read"
+    assert SECRET not in json.dumps(out, ensure_ascii=False)

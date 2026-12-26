@@ -89,7 +89,17 @@ def _with_scrub(fn: Callable) -> Callable:
 
     @functools.wraps(fn)
     async def wrapper(*args, **kwargs):
-        return secrets.scrub_deep(await fn(*args, **kwargs))
+        try:
+            result = await fn(*args, **kwargs)
+        except Exception as exc:
+            # FastMCP sends the exception text to the client, and Playwright
+            # quotes page elements (values and all) in it.
+            text = str(exc)
+            clean = secrets.scrub(text)
+            if clean == text:
+                raise
+            raise RuntimeError(f"{type(exc).__name__}: {clean}") from None
+        return secrets.scrub_deep(result)
 
     # FastMCP builds the schema from this wrapper's signature and resolves STRING
     # annotations (every tool module uses `from __future__ import annotations`)

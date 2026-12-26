@@ -97,6 +97,25 @@ _AXE_RUN_JS = """
 """
 
 
+# axe identifies a node with whatever attribute tells it apart, the value of a
+# filled field included: `input[value="hunter2"]`.
+_ATTR_SELECTOR = re.compile(r'\[([\w:-]+)([~|^$*]?=)"((?:\\.|[^"\\])*)"\]')
+_URL_ATTRS = {"href", "src", "action", "formaction"}
+
+
+def _clean_target(target: str) -> str:
+    """A selector fit for a report: no field values, no tokens in URLs."""
+    def clean(m: re.Match) -> str:
+        name, op, value = m.group(1), m.group(2), m.group(3)
+        low = name.lower()
+        if low == "value" or secrets.is_sensitive_name(low):
+            value = "***"
+        elif low in _URL_ATTRS:
+            value = secrets.redact_url(value)
+        return f'[{name}{op}"{value}"]'
+    return secrets.scrub(_ATTR_SELECTOR.sub(clean, target))
+
+
 def _normalise_axe(violations: list[dict], page_url: str) -> list[dict]:
     out = []
     for v in violations:
@@ -112,7 +131,7 @@ def _normalise_axe(violations: list[dict], page_url: str) -> list[dict]:
             "tag": (m.group(1).lower() if m else None),
             "name": secrets.scrub(v.get("help") or ""),
             "impact": v.get("impact"),
-            "target": secrets.scrub(target) if target else None,
+            "target": _clean_target(target) if target else None,
             "nodes": len(nodes),
             "help_url": v.get("helpUrl"),
             "page_url": secrets.redact_url(page_url),

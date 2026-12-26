@@ -132,8 +132,9 @@ def clear_registry() -> None:
 
 
 def scrub(text):
-    """Replace resolved secret values embedded in derived text (page URLs,
-    exception messages, network entries) with their ${VAR} placeholder."""
+    """Clean derived text (page URLs, exception messages, network entries):
+    resolved secret values become their ${VAR} placeholder, and credential
+    values inside quoted element previews are masked (:func:`redact_markup`)."""
     if not isinstance(text, str) or not text:
         return text
     # Longest value first: when one secret is a prefix/substring of another
@@ -141,9 +142,11 @@ def scrub(text):
     # the long one into "${PW}def" and leak its tail.
     for val, placeholder in sorted(_RESOLVED_SECRETS.items(),
                                    key=lambda kv: len(kv[0]), reverse=True):
-        if val in text:
-            text = text.replace(val, placeholder)
-    return text
+        # Also as quoted text prints it (YAML, JSON, a Playwright call log).
+        for form in (val, val.replace("\\", "\\\\").replace('"', '\\"')):
+            if form in text:
+                text = text.replace(form, placeholder)
+    return redact_markup(text)
 
 
 def scrub_deep(obj):
@@ -154,23 +157,19 @@ def scrub_deep(obj):
     text, a failed request's URL, a dialog, a tab title or URL, an assertion's
     ``actual`` — and each of those tools used to hand it straight back. Applied
     to dict values and list/tuple items only; ``Image`` and any other object
-    pass through untouched. With nothing registered it returns ``obj`` itself
-    (no copy), so the common no-secret call costs one dict-truthiness check.
+    pass through untouched. Returns ``obj`` itself (no copy) when nothing in it
+    needed cleaning.
     """
-    if not _RESOLVED_SECRETS:
-        return obj
-    return _scrub_deep(obj)
-
-
-def _scrub_deep(obj):
     if isinstance(obj, str):
         return scrub(obj)
     if isinstance(obj, dict):
-        return {k: _scrub_deep(v) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [_scrub_deep(v) for v in obj]
-    if isinstance(obj, tuple):
-        return tuple(_scrub_deep(v) for v in obj)
+        cleaned = {k: scrub_deep(v) for k, v in obj.items()}
+        return obj if all(cleaned[k] is v for k, v in obj.items()) else cleaned
+    if isinstance(obj, (list, tuple)):
+        items = [scrub_deep(v) for v in obj]
+        if all(new is old for new, old in zip(items, obj)):
+            return obj
+        return items if isinstance(obj, list) else tuple(items)
     return obj
 
 
@@ -258,6 +257,79 @@ def mask_step(step: dict, *, sensitive_value: bool = False) -> dict:
 # sensitive in it is shown exactly as sent, so the evidence stays readable.
 _BODY_MAX_SHOWN = 300
 _MASK = "***"
+
+
+# ── element previews quoted in error text ────────────────────────────────
+# Playwright quotes the element it was waiting on into its error messages —
+#   locator resolved to <input id="pw" type="password" value="hunter2"/>
+# — and that text reaches the model and the report. Nothing in the preview is
+# escaped (a quote or ">" inside a value is copied raw) and long previews are
+# cut with "…", so there is no closing quote to rely on: from the sensitive
+# attribute, mask to the end of the line.
+_TAG_OPEN = re.compile(r"<[A-Za-z][\w:-]*(?=\s)")
+_TAG_ATTR = re.compile(r'\s([\w:-]+)="')
+_CREDENTIAL_TAG = re.compile(r'\stype="(?:password|hidden)"|\sautocomplete="[^"]*password',
+                             re.IGNORECASE)
+_TAG_LABELS = re.compile(r'\s(?:name|id|aria-label|placeholder|data-testid)="([^"]*)"')
+
+
+def _redact_tag_line(line: str) -> str:
+    tag = _TAG_OPEN.search(line)
+    if tag is None:
+        return line
+    rest = line[tag.start():]
+    credential = bool(_CREDENTIAL_TAG.search(rest)) or any(
+        is_sensitive_name(label) for label in _TAG_LABELS.findall(rest))
+    for attr in _TAG_ATTR.finditer(line, tag.start()):
+        name = attr.group(1).lower()
+        if (credential and name == "value") or (name != "value" and is_sensitive_name(name)):
+            return line[:attr.end()] + _MASK + '"…'
+    return line
+
+
+def redact_markup(text: str) -> str:
+    """Mask credential values in any HTML element quoted inside ``text``."""
+    if "<" not in text or '="' not in text:
+        return text
+    lines = text.split("\n")
+    redacted = [_redact_tag_line(line) for line in lines]
+    return text if redacted == lines else "\n".join(redacted)
+
+
+# ── field values printed by an accessibility snapshot ────────────────────
+def _as_snapshot_shows(value: str) -> str:
+    # The accessibility tree drops zero-width characters and collapses whitespace.
+    return " ".join(value.replace("\u200b", "").replace("\u00ad", "").split())
+
+
+def mask_field_values(text: str, passwords: set[str], named: set[str]) -> str:
+    """Hide what credential fields hold wherever an accessibility snapshot
+    printed it.
+
+    ``passwords`` are values of password inputs: masked where the snapshot
+    prints a value and, when long enough to be unambiguous, anywhere else.
+    ``named`` are values of fields that merely have a credential-like name:
+    masked only where a value is printed.
+    """
+    slots: set[str] = set()
+    for value in passwords | named:
+        shown = _as_snapshot_shows(value)
+        if shown:
+            quoted = shown.replace("\\", "\\\\").replace('"', '\\"')
+            slots |= {shown, f'"{quoted}"'}       # YAML quotes some values
+    if not slots:
+        return text
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        for slot in sorted(slots, key=len, reverse=True):
+            if line.endswith(": " + slot):
+                lines[i] = line[:-len(slot)] + _MASK
+                break
+    text = "\n".join(lines)
+    for value in sorted(map(_as_snapshot_shows, passwords), key=len, reverse=True):
+        if len(value) >= _MIN_SCRUBBABLE:
+            text = text.replace(value, _MASK)
+    return text
 
 
 def _redact_json(obj):

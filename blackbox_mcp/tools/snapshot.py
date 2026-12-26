@@ -15,10 +15,11 @@ Use ``focus`` to scope to a subtree when a page is large.
 """
 from __future__ import annotations
 
+import asyncio
 import re
 
 from ..browser import get_session
-from ..testing.secrets import is_sensitive_name, scrub
+from ..testing.secrets import is_sensitive_name, mask_field_values, scrub
 from ._registry import tool
 
 # Final safety net against context-blowing snapshots (chars).
@@ -36,11 +37,24 @@ _DOM_OUTLINE_JS = """
   // to the LLM. placeholder describes an input without disclosing its content.
   const LABEL_VALUE = new Set(['submit', 'button', 'reset']);
   const valueOf = (e) => {
+    if (e.tagName === 'TEXTAREA') return e.getAttribute('placeholder') || '';
     if (e.tagName !== 'INPUT') return '';
     const t = (e.getAttribute('type') || '').toLowerCase();
     return LABEL_VALUE.has(t) ? (e.value || '') : (e.getAttribute('placeholder') || '');
   };
-  const txt = (e) => (e.getAttribute('aria-label') || valueOf(e) || e.textContent ||
+  // A textarea's textContent is its prefilled VALUE, and every ancestor's
+  // textContent includes it, so it is skipped on the way down as well.
+  const textOf = (e) => {
+    if (e.tagName === 'TEXTAREA') return '';
+    if (!e.querySelector('textarea')) return e.textContent;
+    let s = '';
+    for (const n of e.childNodes) {
+      if (n.nodeType === 3) s += n.nodeValue;
+      else if (n.nodeType === 1) s += textOf(n);
+    }
+    return s;
+  };
+  const txt = (e) => (e.getAttribute('aria-label') || valueOf(e) || textOf(e) ||
     e.getAttribute('alt') || '').trim().replace(/\\s+/g, ' ').slice(0, 50);
   function walk(node, depth) {
     if (count >= maxNodes) return;
@@ -70,6 +84,45 @@ _A11Y_FIELD_VALUE = re.compile(
     re.MULTILINE)
 
 
+# Every filled text field, open shadow roots included. The snapshot YAML does not
+# say which textbox is a password, so that is asked of the DOM.
+_FIELDS_JS = """
+() => {
+  const out = [];
+  const walk = (root) => {
+    for (const e of root.querySelectorAll('*')) {
+      if (e.shadowRoot) walk(e.shadowRoot);
+      if ((e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') && e.value) {
+        out.push([e.value, e.type || '', e.getAttribute('autocomplete') || '',
+                  e.getAttribute('name') || '', e.id || '']);
+      }
+    }
+  };
+  walk(document);
+  return out;
+}
+"""
+_FIELD_READ_TIMEOUT_S = 2.0
+
+
+async def _credential_values(session) -> tuple[set[str], set[str]]:
+    """What credential fields hold right now, in every frame of the page:
+    (password inputs, other fields with a credential-like name or id)."""
+    passwords: set[str] = set()
+    named: set[str] = set()
+    for frame in session.page.frames:
+        try:
+            fields = await asyncio.wait_for(frame.evaluate(_FIELDS_JS), _FIELD_READ_TIMEOUT_S)
+        except Exception:
+            continue    # detached or mid-navigation: it has no field to report
+        for value, kind, autocomplete, name, ident in fields:
+            if kind == "password" or "password" in autocomplete.lower():
+                passwords.add(value)
+            elif is_sensitive_name(name) or is_sensitive_name(ident):
+                named.add(value)
+    return passwords, named
+
+
 def _protect(text: str) -> str:
     """Keep credentials out of what the model reads back: a credential-named
     field's value is masked, and any resolved ${VAR} secret still showing (any
@@ -91,14 +144,19 @@ async def snapshot(mode: str = "a11y", focus: str | None = None,
     target = (root.locator(focus).first if focus else root.locator("body"))
 
     if mode == "dom":
-        text = await target.evaluate(_DOM_OUTLINE_JS, 200)
-    elif depth is not None:
-        # depth requires AI mode to have any effect (Q1 finding).
-        text = await target.aria_snapshot(mode="ai", depth=depth)
+        text = _protect(await target.evaluate(_DOM_OUTLINE_JS, 200))
     else:
-        text = await target.aria_snapshot()
-
-    text = _protect(text)
+        # Read the fields before AND after: a page may fill one (autofill, a
+        # script) or clear one while the tree is being taken.
+        passwords, named = await _credential_values(session)
+        if depth is not None:
+            # depth requires AI mode to have any effect (Q1 finding).
+            text = await target.aria_snapshot(mode="ai", depth=depth)
+        else:
+            text = await target.aria_snapshot()
+        later_passwords, later_named = await _credential_values(session)
+        text = mask_field_values(_protect(text), passwords | later_passwords,
+                                 named | later_named)
     if len(text) > _MAX_CHARS:
         text = text[:_MAX_CHARS] + (
             f"\n... [truncated at {_MAX_CHARS} chars — narrow with focus= or depth=]"

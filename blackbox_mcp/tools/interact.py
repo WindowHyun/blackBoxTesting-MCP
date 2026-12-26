@@ -68,6 +68,20 @@ async def _is_credential_field(locator) -> bool:
         return False
 
 
+def _error_text(exc: Exception, value: str | None, sensitive: bool) -> str:
+    """An exception as it may be shown: Playwright quotes the page's elements in
+    it, and a failed fill also quotes the text being typed (`fill("…")`, copied
+    raw, so only an exact replacement finds it)."""
+    message = f"{type(exc).__name__}: {exc}"
+    # The password check is repeated on the message: the field may have appeared
+    # only after the element probe had given up.
+    if value and (sensitive or 'type="password"' in message):
+        message = message.replace(f'"{value}"', '"***"')
+        if len(value) >= 4:     # shorter would mangle timeouts and counts
+            message = message.replace(value, "***")
+    return scrub(message)
+
+
 def _upload_paths(value: str) -> tuple[list[str], str | None]:
     """Split a comma-separated file list and verify each path exists."""
     paths = [p.strip() for p in value.split(",") if p.strip()]
@@ -175,10 +189,9 @@ async def interact(action: str, selector: str, value: str | None = None) -> dict
             await locator.press(value_resolved or "", timeout=t)
             detail = f"pressed {value_shown}"
     except Exception as exc:
-        # scrub: Playwright error text can echo the awaited value (press/select)
         return {"ok": False, "action": action, "selector": selector,
                 "resolved_by": resolved_by, "sensitive": sensitive,
-                "error": scrub(f"{type(exc).__name__}: {exc}")}
+                "error": _error_text(exc, value_resolved, sensitive)}
 
     # `sensitive` travels with the result so the report builders can mask
     # raw.value — they only see the step/kwargs, never the element.

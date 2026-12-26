@@ -50,16 +50,23 @@ def _load_steps(ref: str) -> tuple[str, list[dict]]:
     return ref, library.load(ref)
 
 
+def _error_line(exc: Exception) -> str:
+    """An exception as it may be printed or written into a report."""
+    from .testing import secrets
+    return secrets.scrub(f"{type(exc).__name__}: {exc}")
+
+
 def _errored_result(name: str, exc: Exception) -> dict:
     """A synthetic failed result so one scenario blowing up (browser launch,
     disk-full save…) doesn't discard the whole suite's aggregate/JUnit."""
+    line = _error_line(exc)
     return {"name": name, "meta": {},
             "summary": {"total": 1, "passed": 0, "failed": 1, "skipped": 0,
                         "pass_rate": 0.0},
             "steps": [{"step": 1, "action": "run", "passed": False,
-                       "actual": f"{type(exc).__name__}: {exc}",
+                       "actual": line,
                        "severity": "error", "ai_reason": "scenario raised",
-                       "ai_suggestion": str(exc)[:160], "duration_ms": 0}]}
+                       "ai_suggestion": line.partition(": ")[2][:160], "duration_ms": 0}]}
 
 
 async def _isolate() -> None:
@@ -121,7 +128,7 @@ async def _run_all(items: list[tuple[str, list[dict]]], args) -> list[dict]:
                     print(f"  report[{fmt}]: {p}")
                 results.append(res)
             except Exception as exc:
-                print(f"  ERROR {type(exc).__name__}: {exc}", file=sys.stderr)
+                print(f"  ERROR {_error_line(exc)}", file=sys.stderr)
                 results.append(_errored_result(name, exc))
     finally:
         await close_session()
@@ -466,7 +473,7 @@ def _cmd_run(args) -> int:
     try:
         results = asyncio.run(_run_all(items, args))
     except Exception as exc:
-        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(f"error: {_error_line(exc)}", file=sys.stderr)
         return EXIT_ERROR
 
     if args.junit:
