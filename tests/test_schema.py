@@ -56,6 +56,23 @@ def test_required_fields_match_the_runner_guard():
         assert set(keys) <= set(schema.SPECS[action].required)
 
 
+def test_runner_reads_no_key_the_spec_does_not_know():
+    """The third direction of drift: a runner branch reads a new optional key
+    (expect_dialog's ``timeout_ms``) and the spec is not told, so --strict
+    refuses a valid scenario while claiming the key is ignored."""
+    src = inspect.getsource(runner._dispatch_resolved)
+    heads = list(re.finditer(r'(?:if|elif) action (?:== "([a-z_]+)"|in \(([^)]*)\)):', src))
+    assert heads, "failed to extract runner branches — update this test"
+    for head, following in zip(heads, [*heads[1:], None]):
+        body = src[head.end(): following.start() if following else len(src)]
+        actions = [head.group(1)] if head.group(1) else re.findall(r'"([a-z_]+)"', head.group(2))
+        read = set(re.findall(r'step(?:\.get\(|\[)"([a-z_0-9]+)"', body))
+        for action in actions:
+            spec = schema.SPECS[action]
+            unknown = read - set(spec.required) - set(spec.optional) - set(schema._COMMON)
+            assert not unknown, f"'{action}' reads keys its spec lacks: {sorted(unknown)}"
+
+
 def test_bundled_example_scenarios_are_clean():
     """No false positives on the scenarios we ship: no errors, and no
     unknown-key warnings (unset ${VAR} warnings are environment-dependent)."""

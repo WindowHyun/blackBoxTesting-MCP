@@ -53,7 +53,8 @@ _FIELDS: dict[str, tuple[str, dict[str, str]]] = {
     "expect_dialog":   ("expect_dialog", {"action": "dialog_action",
                                           "expected_text": "expected_text",
                                           "trigger": "trigger",
-                                          "accept_text": "accept_text"}),
+                                          "accept_text": "accept_text",
+                                          "timeout_ms": "timeout_ms"}),
     "expect_popup":    ("expect_popup", {"trigger": "trigger", "expect_url": "expect_url",
                                          "timeout_ms": "timeout_ms"}),
     "expect_download": ("expect_download", {

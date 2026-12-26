@@ -110,8 +110,9 @@ SPECS: dict[str, _Spec] = {
                           bool_fields=("reset",)),
     "expect_dialog": _Spec(
         required=("trigger",),
-        optional=("dialog_action", "expected_text", "accept_text"),
+        optional=("dialog_action", "expected_text", "accept_text", "timeout_ms"),
         str_fields=("trigger", "expected_text", "accept_text"),
+        int_fields=("timeout_ms",),
         enums=(("dialog_action", _DIALOG_ACTIONS),)),
 }
 

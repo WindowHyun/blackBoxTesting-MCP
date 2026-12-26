@@ -63,7 +63,7 @@ def _errored_result(name: str, exc: Exception) -> dict:
 
 
 async def _isolate() -> None:
-    """Wipe context state (cookies/storage/mocks) between scenarios.
+    """Wipe context state (cookies/storage/mocks/emulation) between scenarios.
 
     Sequential runs share one browser session, so without this scenario A's
     login/localStorage leaked into B — and `--parallel`, which forks a process
@@ -76,6 +76,9 @@ async def _isolate() -> None:
 
     try:
         session = await get_session()
+        # Device/viewport emulation deliberately survives reset(), so a
+        # set_viewport step would otherwise carry into the next scenario.
+        await session.clear_emulation()
         await session.reset()
     except Exception as exc:
         print(f"  warn: session reset failed ({type(exc).__name__}: {exc})",

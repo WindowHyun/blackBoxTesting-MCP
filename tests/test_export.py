@@ -3,13 +3,17 @@ save_recorded_as_scenario). Secrets must never reach the scenario file."""
 from __future__ import annotations
 
 import dataclasses
+import importlib
+import inspect
 import json
 
 import pytest
 from conftest import fixture_url
 
+from blackbox_mcp import tools
 from blackbox_mcp.testing import export, recorder, schema
 from blackbox_mcp.testing import library as lib_store
+from blackbox_mcp.tools import _registry
 
 
 @pytest.fixture(autouse=True)
@@ -47,6 +51,21 @@ def test_export_field_map_matches_the_scenario_schema():
         assert not stray, f"{tool_name}: fields not accepted by '{action}': {stray}"
         # and every REQUIRED step field is reachable from some tool kwarg
         assert set(spec.required) <= set(fmap.values()), tool_name
+
+
+def test_every_parameter_of_an_exportable_tool_is_exported():
+    """A tool that gains a parameter (expect_dialog's ``timeout_ms``) would
+    otherwise lose it from saved scenarios without a word, and the replay would
+    behave differently from the recorded run."""
+    for module in tools._TOOL_MODULES:          # tool imports are lazy
+        importlib.import_module(f"blackbox_mcp.tools.{module}")
+    params = {p.name or p.fn.__name__: set(inspect.signature(p.fn).parameters) - {"ctx"}
+              for p in _registry._PENDING}
+    # The runner takes its own screenshot and has no full_page option.
+    exempt = {("screenshot", "full_page")}
+    for tool_name, (_action, fmap) in export._FIELDS.items():
+        missing = {(tool_name, p) for p in params[tool_name] - set(fmap)} - exempt
+        assert not missing, f"parameters not exported: {sorted(missing)}"
 
 
 def test_unsupported_tools_are_reported_not_dropped():
