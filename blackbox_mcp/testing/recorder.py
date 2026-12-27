@@ -7,17 +7,19 @@ tool *functions* (not the wrapped MCP entrypoints), so it never double-records.
 """
 from __future__ import annotations
 
+import inspect
 import time
 from datetime import datetime
 
-from . import report, secrets
+from . import a11y, export, report, secrets
+from .secrets import redact_fragment, redact_url, url_field
 
 # Tools whose calls become report steps. (snapshot/get_* are observational reads
 # and intentionally excluded so they don't add noise to the report.)
 RECORDABLE = {
-    "navigate", "interact", "assert_", "screenshot", "wait",
+    "navigate", "interact", "assert_", "assert_request", "screenshot", "wait",
     "switch_frame", "expect_dialog", "expect_popup", "expect_download",
-    "switch_tab", "reset_session", "use_real_browser",
+    "switch_tab", "set_viewport", "reset_session", "use_real_browser",
     "dismiss_banners", "save_state", "load_state", "mock_route", "unmock_route",
 }
 
@@ -25,6 +27,11 @@ RECORDABLE = {
 _MAX_STEPS = 1000
 
 _LOG: list[dict] = []
+# Scenario-shaped twin of _LOG (see testing/export): one entry per recorded call,
+# {"n", "action", "passed", "step", "note"}. Kept apart from _LOG on purpose —
+# _LOG feeds the REPORT (masked ``raw``), this feeds a runnable scenario file
+# (placeholders, never plaintext secrets); the two have different invariants.
+_SCENARIO: list[dict] = []
 # Monotonic step counter — unlike len(_LOG)+1 it stays unique after the cap
 # trims old entries, so regression keys and screenshot names never collide.
 _COUNTER = 0
@@ -36,21 +43,71 @@ _RUN_ID: str | None = None
 # saved, and with no duration at all — the header read "· 0 ms ·" on every
 # ad-hoc report even though each step's duration was recorded.
 _STARTED_AT: datetime | None = None
+# Per-flow accessibility findings (A11Y_EACH_PAGE audits each page the flow lands
+# on; save_report adds the final-state audit via a11y_findings()).
+_A11Y = a11y.A11yCollector()
+
+
+async def a11y_findings(session) -> tuple[list[dict], str]:
+    """``(findings, engine)`` for the flow so far — what save_report attaches."""
+    findings = await _A11Y.finish(session.page)
+    return findings, _A11Y.engine
 
 
 def reset() -> None:
     global _COUNTER, _RUN_ID, _STARTED_AT
     _LOG.clear()
+    _SCENARIO.clear()
+    export.reset()
     _COUNTER = 0
     _RUN_ID = None
     _STARTED_AT = None
+    _A11Y.reset()
     # A flow boundary is also the scrub-registry boundary: values re-register
     # on the next resolve(), so this only bounds growth/cross-flow bleed.
-    secrets.clear_registry()
+    from ..browser.session import forget_resolved_secrets
+    forget_resolved_secrets()
+
+
+def _bound_args(fn, args: tuple, kwargs: dict) -> dict:
+    """The arguments the caller actually passed, by parameter name (defaults
+    omitted). A ``**kw`` parameter is flattened so its keys are the names."""
+    sig = inspect.signature(fn)
+    bound = sig.bind_partial(*args, **kwargs)
+    out: dict = {}
+    for pname, value in bound.arguments.items():
+        if sig.parameters[pname].kind is inspect.Parameter.VAR_KEYWORD:
+            out.update(value)
+        elif sig.parameters[pname].kind is not inspect.Parameter.VAR_POSITIONAL:
+            out[pname] = value
+    return out
 
 
 def steps() -> list[dict]:
     return list(_LOG)
+
+
+def scenario_steps(include_failed: bool = False) -> tuple[list[dict], list[dict]]:
+    """The flow so far as runnable scenario steps → ``(steps, skipped)``.
+
+    Failed calls are left out by default: in an interactive flow a failed click
+    is usually a wrong guess that was immediately retried with a corrected
+    selector, and baking the guess into a regression test would make it fail
+    forever. ``skipped`` says what was left out and why — nothing is dropped
+    silently.
+    """
+    out: list[dict] = []
+    skipped: list[dict] = []
+    for rec in _SCENARIO:
+        if rec["step"] is None:
+            skipped.append({"step": rec["n"], "action": rec["action"],
+                            "reason": rec["note"]})
+        elif not rec["passed"] and not include_failed:
+            skipped.append({"step": rec["n"], "action": rec["action"],
+                            "reason": "실패한 호출 (include_failed=True로 포함 가능)"})
+        else:
+            out.append(dict(rec["step"]))
+    return out, skipped
 
 
 def _interpret(name: str, kwargs: dict, result, exc: Exception | None):
@@ -66,7 +123,7 @@ def _interpret(name: str, kwargs: dict, result, exc: Exception | None):
         # 4xx/5xx is a failed load, not a pass.
         ok = status is None or status < 400
         return ("도착 (2xx/3xx)", f"“{r.get('title')}” · HTTP {status}", ok, None,
-                f"navigated to {r.get('url')} (status {status})",
+                f"navigated to {url_field(r.get('url'))} (status {status})",
                 None if ok else f"HTTP {status} — server error or missing page")
     if name == "interact":
         r = result or {}
@@ -81,6 +138,22 @@ def _interpret(name: str, kwargs: dict, result, exc: Exception | None):
         return (r.get("expected") or r.get("kind"), r.get("actual"), ok, None,
                 f"{r.get('kind')} {'held' if ok else 'did not hold'}",
                 None if ok else f"check '{r.get('target')}'")
+    if name == "assert_request":
+        r = result or {}
+        ok = bool(r.get("passed"))
+        want = " ".join(str(x) for x in (kwargs.get("method"),
+                                         redact_fragment(kwargs.get("url_contains"))) if x)
+        return (redact_url(want), r.get("actual"), ok, None,
+                f"request {'sent' if ok else 'not as expected'}",
+                None if ok else (r.get("hint") or "url_contains/method/status/scope 확인"))
+    if name == "set_viewport":
+        r = result or {}
+        vs = r.get("viewport") or {}
+        want = (kwargs.get("device") or ("reset" if kwargs.get("reset") else
+                f"{kwargs.get('width')}x{kwargs.get('height')}"))
+        return (want, f"{vs.get('width')}x{vs.get('height')}" if vs else r.get("error"),
+                bool(r.get("ok")), None, f"viewport {r.get('mode') or 'unchanged'}",
+                None if r.get("ok") else r.get("error"))
     if name == "snapshot":
         return ("snapshot", f"{len(result or '')} chars", True, None, "page snapshot", None)
     if name == "screenshot":
@@ -184,6 +257,11 @@ async def run_and_record(name: str, fn, args: tuple, kwargs: dict):
         exc = e
 
     duration_ms = int((time.monotonic() - t0) * 1000)
+    if session is not None and _A11Y.each_page and exc is None:
+        try:
+            await _A11Y.after_step(session.page)
+        except Exception:
+            pass
     expected, actual, passed, resolved_by, reason, suggestion = _interpret(
         name, kwargs, result, exc)
 
@@ -196,6 +274,11 @@ async def run_and_record(name: str, fn, args: tuple, kwargs: dict):
     idx = _COUNTER
     if _RUN_ID is None:
         _RUN_ID = report.new_run_id()
+        # A new flow just began. Retention normally runs after a save, but this
+        # flow may capture failure screenshots for hours and never reach
+        # save_report — so apply it here too, or nothing ever bounds
+        # reports/screenshots for interactive use. Best-effort, once per flow.
+        report.prune_now()
     shot = None
     if session and not passed:
         shot = await report.capture_step_screenshot(session, f"{_RUN_ID}_session", idx)
@@ -212,30 +295,56 @@ async def run_and_record(name: str, fn, args: tuple, kwargs: dict):
         except Exception:
             page_url = None
 
-    _LOG.append(secrets.scrub_record({
-        "step": idx,
-        "action": name,
-        "raw": secrets.mask_step(
+    # step_record fills every DESIGN §6.1 key, so the interactive path emits the
+    # SAME shape as the runner. It used to omit skipped/tag/priority/retries;
+    # the renderers only tolerated that because every read is a .get().
+    # skipped/retries keep their defaults here by design: a recorded call always
+    # ran, and the recorder has no retry loop. tag/priority are scenario-step
+    # passthroughs with no interactive equivalent — no tool takes them.
+    record = report.step_record(
+        step=idx,
+        action=name,
+        raw=secrets.mask_step(
             dict(kwargs),
             sensitive_value=bool(isinstance(result, dict) and result.get("sensitive"))),
-        "selector_input": kwargs.get("selector") or kwargs.get("target"),
-        "resolved_by": resolved_by,
-        "expected": expected,
-        "actual": actual,
-        "passed": passed,
-        "duration_ms": duration_ms,
-        "screenshot": shot,
-        "page_url": page_url,
-        "console_errors": [e for e in new_console if e.get("level") == "error"],
-        "network_errors": new_network,
-        "dialogs": new_dialogs,
-        "severity": None if passed else report.classify_failure(name, exc),
-        "ai_reason": reason,
-        "ai_suggestion": suggestion,
-    }))
+        selector_input=kwargs.get("selector") or kwargs.get("target"),
+        resolved_by=resolved_by,
+        expected=expected,
+        actual=actual,
+        passed=passed,
+        duration_ms=duration_ms,
+        screenshot=shot,
+        page_url=page_url,
+        console_errors=[e for e in new_console if e.get("level") == "error"],
+        network_errors=new_network,
+        dialogs=new_dialogs,
+        # severity_hint: a navigate that got 4xx/5xx or no response at all is a
+        # network/server failure, not the generic "error" a broken tool yields —
+        # the interactive path must not lose that distinction either.
+        severity=None if passed else report.classify_failure(
+            name, exc, hint=report.severity_hint(name, result)),
+        ai_reason=reason,
+        ai_suggestion=suggestion,
+    )
+    # cap first, then scrub — no point scrubbing entries about to be dropped.
+    _LOG.append(secrets.scrub_record(report.cap_evidence(record)))
 
     if len(_LOG) > _MAX_STEPS:
         del _LOG[:-_MAX_STEPS]
+
+    # Scenario twin — built from the CALL (not the masked report record). Never
+    # allowed to break the tool call it observes.
+    try:
+        bound = _bound_args(fn, args, kwargs)
+        step, note = export.build_step(
+            name, bound,
+            sensitive=bool(isinstance(result, dict) and result.get("sensitive")))
+    except Exception as e:  # pragma: no cover - defensive
+        step, note = None, f"변환 실패: {type(e).__name__}"
+    _SCENARIO.append({"n": idx, "action": name, "passed": passed, "step": step,
+                      "note": note})
+    if len(_SCENARIO) > _MAX_STEPS:
+        del _SCENARIO[:-_MAX_STEPS]
 
     if exc is not None:
         raise exc

@@ -1,0 +1,12 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>resp</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>#mobile{display:none}@media (max-width:600px){#mobile{display:block}#desktop{display:none}}</style>
+</head><body>
+<p id="desktop">데스크톱 레이아웃</p><p id="mobile">모바일 레이아웃</p>
+<p id="dims"></p>
+<script>
+  function fill(){document.getElementById('dims').textContent =
+    innerWidth + 'x' + innerHeight + ' touch=' + (navigator.maxTouchPoints>0) +
+    ' dpr=' + devicePixelRatio + ' ua=' + (/iPhone/.test(navigator.userAgent) ? 'iphone':'other');}
+  fill(); addEventListener('resize', fill);
+</script></body></html>

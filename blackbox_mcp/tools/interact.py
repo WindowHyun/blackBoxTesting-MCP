@@ -5,8 +5,10 @@ import os
 
 from ..browser import get_session
 from ..browser.locator import resolve
+from .. import guard
 from ..config import CONFIG
-from ..testing.secrets import is_sensitive_name, mask_value, resolve as resolve_env, scrub
+from ..testing.secrets import (is_sensitive_name, mask_value, names_a_credential,
+                               resolve as resolve_env, scrub)
 from ._registry import tool
 
 # Actions needing no value.
@@ -67,12 +69,45 @@ async def _is_credential_field(locator) -> bool:
         return False
 
 
+async def _named_like_credential(locator) -> bool:
+    """The element's own name/id says credential, whatever the selector looked
+    like: "css=#k" on <input name="api_key">, a password box after "show password"."""
+    try:
+        if await locator.count() == 0:
+            return False
+        probe = min(CONFIG.selector_timeout_ms, 1000)
+        for attr in ("name", "id"):
+            if names_a_credential(await locator.first.get_attribute(attr, timeout=probe) or ""):
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def _error_text(exc: Exception, value: str | None, sensitive: bool) -> str:
+    """An exception as it may be shown: Playwright quotes the page's elements in
+    it, and a failed fill also quotes the text being typed (`fill("…")`, copied
+    raw, so only an exact replacement finds it)."""
+    message = f"{type(exc).__name__}: {exc}"
+    # The password check is repeated on the message: the field may have appeared
+    # only after the element probe had given up.
+    if value and (sensitive or 'type="password"' in message):
+        message = message.replace(f'"{value}"', '"***"')
+        if len(value) >= 4:     # shorter would mangle timeouts and counts
+            message = message.replace(value, "***")
+    return scrub(message)
+
+
 def _upload_paths(value: str) -> tuple[list[str], str | None]:
     """Split a comma-separated file list and verify each path exists."""
     paths = [p.strip() for p in value.split(",") if p.strip()]
     if not paths:
         return [], "no file path given"
     expanded = [os.path.expanduser(p) for p in paths]
+    for p in expanded:                      # UPLOAD_ROOT guardrail (before touching the FS)
+        refused = guard.check_upload_path(p)
+        if refused:
+            return [], f"blocked: {refused}"
     missing = [p for p in expanded if not os.path.isfile(p)]
     if missing:
         return [], f"file(s) not found: {', '.join(missing)}"
@@ -99,14 +134,19 @@ async def interact(action: str, selector: str, value: str | None = None) -> dict
                 "error": f"'{action}' requires a value"}
 
     session = await get_session()
+    session.buffers.mark_requests()      # assert_request's default window starts here
     locator, resolved_by = await resolve(session.root, selector)
     value_resolved = resolve_env(value) if value is not None else None
 
     # Name-based signal first (free), then ask the element itself — but only
     # for the actions that actually WRITE a credential into a field.
     sensitive = is_sensitive_name(selector) or is_sensitive_name(action)
-    if not sensitive and action in ("type", "type_keys"):
-        sensitive = await _is_credential_field(locator)
+    # press with a single character types it; a key name ("Enter") does not.
+    writes = action in ("type", "type_keys", "select") or (
+        action == "press" and len(value_resolved or "") == 1)
+    if not sensitive and writes:
+        sensitive = (await _is_credential_field(locator)
+                     or await _named_like_credential(locator))
     value_shown = _display_value(selector, action, value_resolved,
                                  sensitive=sensitive)
 
@@ -169,10 +209,9 @@ async def interact(action: str, selector: str, value: str | None = None) -> dict
             await locator.press(value_resolved or "", timeout=t)
             detail = f"pressed {value_shown}"
     except Exception as exc:
-        # scrub: Playwright error text can echo the awaited value (press/select)
         return {"ok": False, "action": action, "selector": selector,
                 "resolved_by": resolved_by, "sensitive": sensitive,
-                "error": scrub(f"{type(exc).__name__}: {exc}")}
+                "error": _error_text(exc, value_resolved, sensitive)}
 
     # `sensitive` travels with the result so the report builders can mask
     # raw.value — they only see the step/kwargs, never the element.

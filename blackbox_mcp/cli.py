@@ -8,7 +8,12 @@ server, stdout here is ours — printing is fine.
     ui-blackbox run smoke_login                      # library scenario
     ui-blackbox run ./steps.json --format all        # step file
     ui-blackbox run a b c --junit results.xml        # suite + JUnit for CI
-    ui-blackbox run a b c --parallel 3               # one subprocess each
+    ui-blackbox run a b c --parallel 3 --junit r.xml # one subprocess each, merged JUnit
+    ui-blackbox run --all --tag smoke                # library scenarios with a 'smoke' step tag
+    ui-blackbox run --all --priority high --priority critical
+    ui-blackbox list --tag 'JIRA-*'                  # preview what a filter selects
+    ui-blackbox validate smoke_login ./steps.json    # lint steps, run nothing
+    ui-blackbox run smoke_login --strict             # refuse to run on ANY issue
     ui-blackbox doctor                               # environment self-check
 """
 from __future__ import annotations
@@ -45,35 +50,76 @@ def _load_steps(ref: str) -> tuple[str, list[dict]]:
     return ref, library.load(ref)
 
 
+def _error_line(exc: Exception) -> str:
+    """An exception as it may be printed or written into a report."""
+    from .testing import secrets
+    return secrets.scrub(f"{type(exc).__name__}: {exc}")
+
+
 def _errored_result(name: str, exc: Exception) -> dict:
     """A synthetic failed result so one scenario blowing up (browser launch,
     disk-full save…) doesn't discard the whole suite's aggregate/JUnit."""
+    line = _error_line(exc)
     return {"name": name, "meta": {},
             "summary": {"total": 1, "passed": 0, "failed": 1, "skipped": 0,
                         "pass_rate": 0.0},
             "steps": [{"step": 1, "action": "run", "passed": False,
-                       "actual": f"{type(exc).__name__}: {exc}",
+                       "actual": line,
                        "severity": "error", "ai_reason": "scenario raised",
-                       "ai_suggestion": str(exc)[:160], "duration_ms": 0}]}
+                       "ai_suggestion": line.partition(": ")[2][:160], "duration_ms": 0}]}
+
+
+async def _isolate() -> None:
+    """Wipe context state (cookies/storage/mocks/emulation) between scenarios.
+
+    Sequential runs share one browser session, so without this scenario A's
+    login/localStorage leaked into B — and `--parallel`, which forks a process
+    per scenario, did NOT leak. The same suite therefore reached different
+    verdicts depending on a flag that is supposed to affect only scheduling,
+    and the leaky one was the default. Best-effort: a reset that fails must not
+    abort the suite (the run below surfaces any real browser problem).
+    """
+    from .browser.session import get_session
+
+    try:
+        session = await get_session()
+        if not session._owns_context():
+            print("  warn: a real browser (CDP / saved profile) is not wiped between "
+                  "scenarios — cookies/storage carry over", file=sys.stderr)
+        # Device/viewport emulation deliberately survives reset(), so a
+        # set_viewport step would otherwise carry into the next scenario.
+        await session.clear_emulation()
+        await session.reset()
+    except Exception as exc:
+        print(f"  warn: session reset failed ({type(exc).__name__}: {exc})",
+              file=sys.stderr)
 
 
 async def _run_all(items: list[tuple[str, list[dict]]], args) -> list[dict]:
     """Run scenarios sequentially in one browser session; always clean up.
     A scenario that raises is recorded as an errored result and the suite
-    continues — completed results and JUnit are never lost to one failure."""
+    continues — completed results and JUnit are never lost to one failure.
+
+    Each scenario starts from a clean context (see _isolate) unless
+    --share-session asks for the old chained behavior.
+    """
     from .browser.session import close_session
     from .testing import report, runner
 
     results: list[dict] = []
     try:
-        for name, steps in items:
+        for i, (name, steps) in enumerate(items):
+            if i and not args.share_session:
+                await _isolate()
             print(f"▶ {name} ({len(steps)} steps)")
             try:
                 res = await runner.run(steps, name=name,
                                        continue_on_fail=args.continue_on_fail,
                                        screenshot_each=args.screenshot_each,
                                        trace_on_failure=args.trace_on_failure,
-                                       fail_on_js_error=args.fail_on_js_error)
+                                       fail_on_js_error=args.fail_on_js_error,
+                                       a11y_each_page=args.a11y_each_page or None)
+                _print_issues((res.get("validation") or {}).get("issues") or [])
                 if res.get("trace"):
                     print(f"  trace: {res['trace']}  (playwright show-trace로 열기)")
                 files = report.save(res, formats=args.format)
@@ -85,7 +131,7 @@ async def _run_all(items: list[tuple[str, list[dict]]], args) -> list[dict]:
                     print(f"  report[{fmt}]: {p}")
                 results.append(res)
             except Exception as exc:
-                print(f"  ERROR {type(exc).__name__}: {exc}", file=sys.stderr)
+                print(f"  ERROR {_error_line(exc)}", file=sys.stderr)
                 results.append(_errored_result(name, exc))
     finally:
         await close_session()
@@ -102,8 +148,8 @@ def _xml_safe(value) -> str:
     return _XML_ILLEGAL.sub("", str(value))
 
 
-def _write_junit(results: list[dict], path: str) -> None:
-    """JUnit XML (one testsuite per scenario) — natively parsed by CI systems."""
+def _junit_suites(results: list[dict]):
+    """JUnit ``<testsuites>`` element: one ``<testsuite>`` per scenario."""
     import xml.etree.ElementTree as ET
 
     suites = ET.Element("testsuites")
@@ -130,8 +176,173 @@ def _write_junit(results: list[dict], path: str) -> None:
                 fail.text = _xml_safe(f"severity={step.get('severity')}\n"
                                       f"reason={step.get('ai_reason')}\n"
                                       f"suggestion={step.get('ai_suggestion')}")
-    ET.ElementTree(suites).write(path, encoding="unicode", xml_declaration=True)
+    return suites
+
+
+def _write_junit(results: list[dict], path: str) -> None:
+    """JUnit XML (one testsuite per scenario) — natively parsed by CI systems."""
+    import xml.etree.ElementTree as ET
+    ET.ElementTree(_junit_suites(results)).write(path, encoding="unicode",
+                                                 xml_declaration=True)
     print(f"  junit: {path}")
+
+
+def _merge_junit(parts: list[tuple[str, str, int]], out_path: str) -> None:
+    """Merge per-child JUnit files into one ``<testsuites>`` document.
+
+    ``parts`` is ``(scenario ref, child junit path, child exit code)``. A child
+    that died before writing its file (timeout kill, OOM, import error) gets a
+    synthetic failed suite — a merged report that silently omitted it would show
+    CI green for a scenario that never ran.
+    """
+    import xml.etree.ElementTree as ET
+
+    merged = ET.Element("testsuites")
+    for ref, path, code in parts:
+        suites = None
+        try:
+            suites = ET.parse(path).getroot()
+        except (OSError, ET.ParseError):
+            pass
+        found = list(suites.iter("testsuite")) if suites is not None else []
+        if found:
+            merged.extend(found)
+            continue
+        why = ("watchdog timeout / killed" if code == EXIT_ERROR
+               else f"exit code {code}, no JUnit written")
+        merged.extend(_junit_suites([_errored_result(
+            ref, RuntimeError(f"scenario process produced no results ({why})"))]))
+    ET.ElementTree(merged).write(out_path, encoding="unicode", xml_declaration=True)
+    print(f"  junit: {out_path}")
+
+
+# ── scenario selection (--tag / --priority / --all) ──────────────────────
+def _labels(steps: list[dict]) -> tuple[set[str], set[str]]:
+    """The (tags, priorities) a scenario's steps carry, lower-cased."""
+    tags: set[str] = set()
+    prios: set[str] = set()
+    for st in steps:
+        if not isinstance(st, dict):
+            continue
+        if st.get("tag"):
+            tags.add(str(st["tag"]).strip().lower())
+        if st.get("priority"):
+            prios.add(str(st["priority"]).strip().lower())
+    return tags, prios
+
+
+def _matches(steps: list[dict], tags: list[str] | None, prios: list[str] | None) -> bool:
+    """A scenario is selected when ANY step matches ANY requested tag (glob
+    patterns allowed: ``JIRA-*``) AND any step matches ANY requested priority.
+    Whole scenarios, not steps: steps depend on each other (login → act → assert),
+    so running a tagged subset of them would fail for the wrong reason."""
+    from fnmatch import fnmatchcase
+    have_tags, have_prios = _labels(steps)
+    if tags and not any(fnmatchcase(t, w.strip().lower())
+                        for t in have_tags for w in tags):
+        return False
+    if prios and not any(p == w.strip().lower() for p in have_prios for w in prios):
+        return False
+    return True
+
+
+def _filter_note(args) -> str:
+    bits = []
+    if getattr(args, "tag", None):
+        bits.append("tag=" + ",".join(args.tag))
+    if getattr(args, "priority", None):
+        bits.append("priority=" + ",".join(args.priority))
+    return " ".join(bits)
+
+
+def _collect(args) -> list[tuple[str, str, list[dict]]] | None:
+    """Resolve refs (+ ``--all``), load them and apply the filters →
+    ``[(ref, name, steps)]``; None (message already printed) on a usage/load error."""
+    refs = list(args.scenario)
+    if getattr(args, "all", False):
+        from .testing import library
+        refs += [s["name"] for s in library.listing() if s["name"] not in refs]
+    if not refs:
+        print("error: give scenario name(s)/file(s), or --all for the whole library",
+              file=sys.stderr)
+        return None
+    try:
+        loaded = [(ref, *_load_steps(ref)) for ref in refs]
+    except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return None
+    if args.tag or args.priority:
+        kept = [x for x in loaded if _matches(x[2], args.tag, args.priority)]
+        print(f"filter [{_filter_note(args)}]: {len(kept)}/{len(loaded)} "
+              "scenario(s) selected")
+        if not kept:
+            # pytest-style: a typo'd tag must not turn the gate silently green.
+            print("error: no scenario matches the filter — nothing was run "
+                  "(see: ui-blackbox list)", file=sys.stderr)
+            return None
+        return kept
+    return loaded
+
+
+def _print_issues(issues: list[dict], indent: str = "  ", file=None) -> None:
+    """Schema issues, one per line (errors and warnings both). ``file`` lets a
+    failure path keep the list on the same stream as its error header."""
+    from .testing import schema
+    for issue in issues:
+        print(f"{indent}{schema.format_issue(issue)}", file=file or sys.stdout)
+
+
+def _cmd_list(args) -> int:
+    """Show library scenarios with the tags/priorities their steps carry, after
+    applying --tag/--priority — i.e. exactly what `run --all` with the same flags
+    would execute."""
+    from .testing import library
+    rows = []
+    for meta in library.listing():
+        try:
+            steps = library.load(meta["name"])
+        except Exception:
+            continue
+        if _matches(steps, args.tag, args.priority):
+            have_tags, have_prios = _labels(steps)
+            rows.append((meta["name"], len(steps), sorted(have_tags), sorted(have_prios)))
+    if not rows:
+        print("(no scenarios" + (f" match [{_filter_note(args)}]" if args.tag or args.priority
+                                  else " saved") + ")")
+        return EXIT_OK
+    for name, n, tags, prios in rows:
+        extra = ""
+        if tags:
+            extra += " tags=" + ",".join(tags)
+        if prios:
+            extra += " priority=" + ",".join(prios)
+        print(f"{name}  ({n} steps){extra}")
+    return EXIT_OK
+
+
+def _cmd_validate(args) -> int:
+    """Lint scenarios without launching a browser.
+
+    Exit 0 = no errors (warnings allowed unless --strict), 1 = problems found,
+    2 = a scenario could not be loaded at all.
+    """
+    from .testing import schema
+    bad = False
+    for ref in args.scenario:
+        try:
+            name, steps = _load_steps(ref)
+        except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+        issues = schema.validate_steps(steps)
+        c = schema.counts(issues)
+        failing = c["errors"] or (args.strict and c["warnings"])
+        bad = bad or bool(failing)
+        mark = "FAIL" if failing else ("WARN" if issues else "OK")
+        print(f"{mark} {name} ({len(steps)} steps · {c['errors']} error(s) · "
+              f"{c['warnings']} warning(s))")
+        _print_issues(issues)
+    return EXIT_FAILED if bad else EXIT_OK
 
 
 def _norm_exit(code: int) -> int:
@@ -148,8 +359,12 @@ def _run_parallel(refs: list[str], args) -> int:
     Children run with retention disabled (REPORT_RETENTION=0) so siblings can't
     race-delete each other's reports; the parent prunes once at the end."""
     import os
+    import tempfile
 
     child_env = {**os.environ, "REPORT_RETENTION": "0"}
+    junit_dir = tempfile.TemporaryDirectory(prefix="ui-blackbox-junit-") if args.junit else None
+    junit_paths = [os.path.join(junit_dir.name, f"{i}.xml") if junit_dir else ""
+                   for i in range(len(refs))]
     # A list, not a ref-keyed dict: the same scenario passed twice must not
     # shadow its sibling's process and dodge the kill-on-interrupt cleanup.
     procs: list = []
@@ -157,10 +372,12 @@ def _run_parallel(refs: list[str], args) -> int:
     async def _go() -> list[int]:
         sem = asyncio.Semaphore(args.parallel)
 
-        async def one(ref: str) -> int:
+        async def one(idx: int, ref: str) -> int:
             async with sem:
                 cmd = [sys.executable, "-m", "blackbox_mcp.cli", "run", ref,
                        "--format", args.format]
+                if junit_dir:
+                    cmd += ["--junit", junit_paths[idx]]
                 if args.continue_on_fail:
                     cmd.append("--continue-on-fail")
                 if args.screenshot_each:
@@ -169,6 +386,10 @@ def _run_parallel(refs: list[str], args) -> int:
                     cmd.append("--trace-on-failure")
                 if args.fail_on_js_error:
                     cmd.append("--fail-on-js-error")
+                if args.a11y_each_page:
+                    cmd.append("--a11y-each-page")
+                if args.strict:
+                    cmd.append("--strict")
                 proc = await asyncio.create_subprocess_exec(*cmd, env=child_env)
                 procs.append(proc)
                 try:
@@ -181,7 +402,7 @@ def _run_parallel(refs: list[str], args) -> int:
                     return EXIT_ERROR
 
         try:
-            return list(await asyncio.gather(*(one(r) for r in refs)))
+            return list(await asyncio.gather(*(one(i, r) for i, r in enumerate(refs))))
         finally:
             # KeyboardInterrupt/cancel: don't orphan child browsers.
             for p in procs:
@@ -195,8 +416,15 @@ def _run_parallel(refs: list[str], args) -> int:
             if getattr(p, "returncode", 0) is None:
                 p.kill()
         print("interrupted", file=sys.stderr)
+        if junit_dir:
+            junit_dir.cleanup()
         return EXIT_ERROR
 
+    if junit_dir:
+        try:
+            _merge_junit(list(zip(refs, junit_paths, codes)), args.junit)
+        finally:
+            junit_dir.cleanup()
     _parent_prune()
     passed = codes.count(EXIT_OK)
     print(f"parallel done: {passed}/{len(codes)} passed")
@@ -207,34 +435,48 @@ def _run_parallel(refs: list[str], args) -> int:
 
 def _parent_prune() -> None:
     """Apply retention once, after all parallel children have finished."""
-    try:
-        from .testing.report import _prune, ensure_dirs
-        _prune(ensure_dirs())
-    except Exception:
-        pass
+    from .testing.report import prune_now
+    prune_now()
 
 
 def _cmd_run(args) -> int:
-    if args.parallel > 1:
-        if args.junit:
-            print("--junit is not supported with --parallel (each child writes "
-                  "its own reports); run sequentially for a merged JUnit file.",
-                  file=sys.stderr)
-            return EXIT_ERROR
-        return _run_parallel(args.scenario, args)
-
-    try:
-        items = [_load_steps(ref) for ref in args.scenario]
-    except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    if args.parallel > 1 and args.share_session:
+        # Each child is its own process with its own browser — there is no
+        # session to share. Refuse rather than silently ignoring a flag the
+        # caller chose precisely to control cross-scenario state.
+        print("--share-session is not supported with --parallel (each "
+              "scenario runs in its own process/browser); drop --parallel "
+              "to chain scenarios in one session.", file=sys.stderr)
         return EXIT_ERROR
 
+    selected = _collect(args)
+    if selected is None:
+        return EXIT_ERROR
+    if args.parallel > 1:
+        # Selection happened here; each child re-loads its own ref.
+        return _run_parallel([ref for ref, _n, _s in selected], args)
+
+    items = [(name, steps) for _ref, name, steps in selected]
+
+    if args.strict:
+        from .testing import schema
+        dirty = False
+        for name, steps in items:
+            issues = schema.validate_steps(steps)
+            if issues:
+                dirty = True
+                print(f"error: --strict: '{name}' has {len(issues)} schema issue(s):",
+                      file=sys.stderr)
+                _print_issues(issues, file=sys.stderr)
+        if dirty:
+            print("nothing was run.", file=sys.stderr)
+            return EXIT_ERROR
     from .bootstrap import ensure_chromium
     ensure_chromium()
     try:
         results = asyncio.run(_run_all(items, args))
     except Exception as exc:
-        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(f"error: {_error_line(exc)}", file=sys.stderr)
         return EXIT_ERROR
 
     if args.junit:
@@ -300,6 +542,23 @@ def _cmd_doctor(args) -> int:  # noqa: ARG001
         ok = False
         print(f"  report_dir: ✗ {exc}")
     print(f"  scenario_dir: {CONFIG.scenario_dir}")
+    from . import guard
+    g = guard.summary()
+    if any(v not in (None, True) for v in g.values()):
+        print("  guardrails:")
+        print(f"    allowed_hosts: {', '.join(g['allowed_hosts']) if g['allowed_hosts'] else '-'}")
+        print(f"    file URLs: {'allowed' if g['allow_file_urls'] else 'BLOCKED'}")
+        print(f"    upload_root: {', '.join(g['upload_roots']) if g['upload_roots'] else '-'}")
+        print(f"    env prefixes: {', '.join(g['env_prefixes']) if g['env_prefixes'] else '- (모든 ${VAR} 해석)'}")
+        for w in guard.config_warnings():
+            print(f"    ⚠ {w}")
+    else:
+        print("  guardrails: none (모든 호스트·file://·업로드 경로·${VAR} 허용 — "
+              "에이전트 사용 시 ALLOWED_HOSTS/UPLOAD_ROOT/SCENARIO_ENV_PREFIXES 권장)")
+    from .testing import a11y
+    eng = a11y.engine_name()
+    print(f"  a11y: {eng}" + ("" if eng != "heuristic" else
+          '  (axe-core 없음 — 간이 점검만. pip install "ui-blackbox-mcp[a11y]")'))
     print(f"  headless={CONFIG.headless} channel={CONFIG.browser_channel or '-'} "
           f"cdp={CONFIG.cdp_url or '-'} stealth={CONFIG.stealth}")
 
@@ -353,7 +612,26 @@ def _probe_url(url: str) -> bool:
     return asyncio.run(_go())
 
 
+def _add_filters(p) -> None:
+    p.add_argument("--tag", action="append", metavar="TAG",
+                   help="only scenarios having a step with this tag (repeatable = any; "
+                        "globs like 'JIRA-*' allowed). Whole scenarios are selected, "
+                        "never individual steps")
+    p.add_argument("--priority", action="append", metavar="LEVEL",
+                   help="only scenarios having a step with this priority (repeatable = any)")
+
+
+def _tolerant_stdout() -> None:
+    """A redirected Windows console encodes with the locale code page (cp1252,
+    cp949), which cannot hold "▶", "✓" or — on cp1252 — Korean: substitute what
+    it cannot print instead of dying mid-run."""
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure is not None:
+        reconfigure(errors="replace")
+
+
 def main(argv: list[str] | None = None) -> int:
+    _tolerant_stdout()
     parser = argparse.ArgumentParser(
         prog="ui-blackbox",
         description="Run ui-blackbox scenarios from the command line (CI-friendly).")
@@ -362,8 +640,12 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     run_p = sub.add_parser("run", help="run scenario(s); exit 1 if any step fails")
-    run_p.add_argument("scenario", nargs="+",
-                       help="library scenario name or path to a steps .json file")
+    run_p.add_argument("scenario", nargs="*",
+                       help="library scenario name or path to a steps .json file "
+                            "(omit with --all)")
+    run_p.add_argument("--all", action="store_true",
+                       help="also run every scenario saved in the library")
+    _add_filters(run_p)
     run_p.add_argument("--format", default="all",
                        choices=["json", "md", "html", "both", "all"],
                        help="report formats to write (default: all)")
@@ -377,13 +659,37 @@ def main(argv: list[str] | None = None) -> int:
     run_p.add_argument("--fail-on-js-error", action="store_true",
                        help="fail a step whose assertion held but whose page threw "
                             "an uncaught JS exception (always recorded either way)")
+    run_p.add_argument("--a11y-each-page", action="store_true",
+                       help="run the accessibility audit on every page the scenario lands "
+                            "on (default: only the final page; env A11Y_EACH_PAGE=1)")
+    run_p.add_argument("--strict", action="store_true",
+                       help="refuse to run (exit 2) if scenario validation finds ANY "
+                            "issue — unknown keys, wrong types, unset ${VAR}")
+    run_p.add_argument("--share-session", action="store_true",
+                       help="keep cookies/storage across scenarios instead of "
+                            "starting each from a clean context (for suites "
+                            "that deliberately chain, e.g. log in once then "
+                            "reuse the session)")
     run_p.add_argument("--junit", metavar="PATH",
-                       help="also write a JUnit XML report (sequential runs only)")
+                       help="also write a JUnit XML report (with --parallel the "
+                            "children's suites are merged into this one file)")
     run_p.add_argument("--parallel", type=int, default=1, metavar="N",
                        help="run N scenarios concurrently (one subprocess each)")
     run_p.add_argument("--timeout", type=float, default=600.0, metavar="SEC",
                        help="per-scenario watchdog for --parallel (default 600s)")
     run_p.set_defaults(func=_cmd_run)
+
+    list_p = sub.add_parser("list", help="list library scenarios and their tags/priorities "
+                                         "(honours --tag/--priority)")
+    _add_filters(list_p)
+    list_p.set_defaults(func=_cmd_list)
+
+    val_p = sub.add_parser("validate", help="lint scenario step files (no browser)")
+    val_p.add_argument("scenario", nargs="+",
+                       help="library scenario name or path to a steps .json file")
+    val_p.add_argument("--strict", action="store_true",
+                       help="treat warnings (unknown keys, unset ${VAR}) as failures")
+    val_p.set_defaults(func=_cmd_validate)
 
     doc_p = sub.add_parser("doctor", help="check browser/dirs/network/config health")
     doc_p.add_argument("--url", metavar="URL",

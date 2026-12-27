@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>회원가입</title></head>
+<body>
+<header><nav><a href="/home">홈</a></nav></header>
+<main>
+  <h1>회원가입</h1>
+  <h2>기본 정보</h2>
+  <form id="signup" action="/signup" method="post" data-testid="signup-form">
+    <label for="em">이메일</label>
+    <input id="em" data-testid="email" type="email" required placeholder="you@example.com">
+    <label>비밀번호 <input type="password" name="pw" required minlength="8" maxlength="20"></label>
+    <label for="age">나이</label>
+    <input id="age" type="number" min="14" max="120">
+    <label for="zip">우편번호</label>
+    <input id="zip" type="text" pattern="[0-9]{5}" maxlength="5">
+    <label for="city">도시</label>
+    <select id="city"><option value="">선택하세요</option><option value="seoul">서울</option><option value="busan">부산</option></select>
+    <label for="doc">증빙</label>
+    <input id="doc" type="file" accept=".pdf,.png">
+    <label><input type="checkbox" name="terms" required> 약관에 동의합니다</label>
+    <input type="hidden" name="csrf" value="SECRET-TOKEN-123">
+    <input id="disabledf" type="text" disabled>
+    <button type="submit" data-testid="submit">가입하기</button>
+  </form>
+  <input id="search" type="search" aria-label="검색">
+  <table data-testid="orders"><caption>주문</caption><thead><tr><th>번호</th><th>상품</th></tr></thead>
+    <tbody><tr><td>1</td><td>키보드</td></tr><tr><td>2</td><td>허브</td></tr></tbody></table>
+  <a href="/terms">이용약관</a>
+  <a href="https://ext.example.com" target="_blank">외부</a>
+  <a href="/files/a.pdf" download>가이드 PDF</a>
+  <a href="#top">맨 위로</a>
+  <dialog id="dlg" aria-label="안내"><p>안녕</p></dialog>
+  <iframe src="about:blank" name="widget"></iframe>
+  <img src="x.png"><img src="y.png" alt="y">
+</main>
+<footer>© demo</footer>
+<script>console.error("초기화 실패(데모)");</script>
+</body></html>

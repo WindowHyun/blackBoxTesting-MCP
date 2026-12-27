@@ -50,7 +50,9 @@ async def unmock_route(pattern: str | None = None) -> dict:
         return {"ok": False, "error": "no active browser context"}
 
     if pattern is None:
-        await context.unroute_all()
+        # NOT unroute_all(): that would also drop the ALLOWED_HOSTS route guard.
+        for p in set(_active(context)):
+            await context.unroute(p)
         context._bbx_mocks = []
     else:
         await context.unroute(pattern)

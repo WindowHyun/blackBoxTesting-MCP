@@ -43,8 +43,10 @@ async def test_a11y_findings_surface(session, report_dir):
     res = await runner.run([{"action": "wait", "ms": 10}], name="a11y", continue_on_fail=True)
     findings = res["a11y_findings"]
     types = {f["type"] for f in findings}
-    assert "control-missing-label" in types
-    assert "img-missing-alt" in types
+    # axe-core rule ids when the engine is installed, heuristic names otherwise
+    assert types & {"label", "control-missing-label"}
+    assert types & {"image-alt", "img-missing-alt"}
+    assert res["a11y_engine"]
 
 
 async def test_report_html_includes_extras(session, report_dir):

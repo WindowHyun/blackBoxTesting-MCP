@@ -220,6 +220,7 @@ Claude 입력창에 `/`를 치면 아래 명령이 뜬다. **ui-blackbox 도구�
 | `/ui-login` | task, url | **실제 크롬(로그인 유지)으로 전환** 후 로그인 필요한 사이트 테스트 |
 | `/ui-generate` | description, url, name | 페이지 분석→재사용 시나리오 생성·저장 |
 | `/ui-sync` | name, url | **변경 감지**: 저장 시나리오를 현재 페이지와 대조해 갱신 후 재실행 |
+| `/ui-explore` | url, focus, mode | **화면 분석 → 테스트케이스 도출 → 목록 승인 → 실행 → 리포트** (`mode=auto`는 승인 대기를 건너뛰되 되돌릴 수 없는 동작은 계속 제외) |
 
 예: `/ui-test` → `네이버 열어서 로그인 버튼 클릭하고 스크린샷 찍어줘`
 
@@ -231,16 +232,19 @@ Claude 입력창에 `/`를 치면 아래 명령이 뜬다. **ui-blackbox 도구�
 
 ---
 
-## 🧰 MCP Tools (25)
+## 🧰 MCP Tools (37)
 
 | 그룹 | Tool |
 |---|---|
-| 코어 | `navigate` · `snapshot`(a11y/dom) · `screenshot` · `interact` · `assert_` · `get_console_logs` · `get_network_errors` |
-| 확장 | `wait` · `switch_frame` · `expect_dialog` · `reset_session` · `use_real_browser` · `dismiss_banners` · `status` |
+| 코어 | `navigate` · `snapshot`(a11y/dom) · `screenshot` · `interact` · `assert_`(텍스트/URL/개수 **+ 입력값·활성·체크·속성·숨김**, `timeout_ms`로 통과까지 자동 재시도) · `get_console_logs` · `get_network_errors` · **`assert_request`**(페이지가 `POST /api/orders`를 올바른 바디·상태로 *보냈는지*, 혹은 아무것도 안 보냈는지 검증) · `get_requests`(성공 포함 전체 요청 로그, 자격증명 마스킹) · **`check_accessibility`**(현재 페이지 WCAG 2.x 점검 — axe-core: 대비·라벨·이름·ARIA, `pip install "ui-blackbox-mcp[a11y]"`) · **`set_viewport`**(크기 변경 또는 `iPhone 13`/`Pixel 7` 등 기기 에뮬레이션 — 터치·모바일 UA, 로그인 쿠키 유지) |
+| 확장 | `wait` · `switch_frame` · `expect_dialog` · `get_dialogs` · `reset_session` · `use_real_browser` · `dismiss_banners` · `status` |
+| 팝업·탭 | `expect_popup` · `list_tabs` · `switch_tab` — 새 창/탭을 결정적으로 다루고 원래 탭으로 돌아오기 |
+| 파일 | `interact(action="upload")` · `expect_download` — 첨부 업로드, 다운로드 파일명/확장자/크기 검증 |
 | 로그인 상태 | `save_state` · `load_state` · `list_states` — 한 번 로그인한 상태(쿠키+localStorage)를 저장해 headless/CI에서 재사용, 역할 전환 |
 | 네트워크 모킹 | `mock_route` · `unmock_route` — 불안정/미구현 API를 오프라인 응답으로 결정화 |
-| 시나리오·리포트 | `run_scenario`(`trace_on_failure` 포함) · `generate_scenario` · `save_report` |
-| 라이브러리 | `save_scenario` · `load_scenario` · `list_scenarios` |
+| 시나리오·리포트 | `run_scenario`(`trace_on_failure` 포함) · `generate_scenario` · `save_recorded_as_scenario`(방금 대화로 돌린 흐름을 재실행 가능한 시나리오로 저장 — 입력한 비밀번호 등은 `${PASSWORD}` 형태 placeholder로 치환, 평문 저장 안 함) · `save_report` |
+| **화면 분석 → 케이스** | `analyze_page` — 읽기 전용으로 폼 제약(필수·type·pattern·min/max·maxlength·select 옵션), 제목, 링크, 표, 모달, iframe, 로드 시점 오류를 스캔해 **케이스 시드**(정상 경로 · 필수 · 형식 · 경계 · 상태 · 이동 · 건강 점검)를 돌려준다 |
+| 라이브러리 | `save_scenario` · `load_scenario` · `list_scenarios` · `validate_scenario`(실행 없이 스텝 점검 — 필드 오타·타입 오류·미설정 `${VAR}`) |
 
 > **모든 테스트 흐름은 리포트로 끝난다.** 임의 도구 호출(navigate/interact/assert…)은
 > 자동 기록되고, 마지막에 `save_report`가 JSON/MD/HTML 리포트를 남긴다(슬래시 명령은
@@ -259,11 +263,22 @@ Claude 입력창에 `/`를 치면 아래 명령이 뜬다. **ui-blackbox 도구�
 ui-blackbox run smoke_login                     # 라이브러리 시나리오 → exit 0/1
 ui-blackbox run ./steps.json --format all       # 스텝 .json 파일
 ui-blackbox run a b c --junit results.xml       # 스위트 + CI용 JUnit
-ui-blackbox run a b c --parallel 3              # 시나리오당 격리 서브프로세스
+ui-blackbox run a b c --parallel 3 --junit r.xml  # 시나리오당 격리 서브프로세스, JUnit은 하나로 병합
+ui-blackbox run smoke --a11y-each-page           # 시나리오가 닿는 모든 페이지에서 접근성 점검
+ui-blackbox run --all --tag smoke               # 라이브러리 전체 중 'smoke' 태그 스텝이 있는 시나리오만
+ui-blackbox run --all --priority high           # …또는 우선순위(플래그 반복 = 하나라도 일치)
+ui-blackbox list --tag 'JIRA-*'                 # 필터가 고르는 시나리오 미리보기(글롭 가능)
 ui-blackbox run a b c --parallel 3 --timeout 300  # 시나리오당 워치독(초)
 ui-blackbox run smoke --trace-on-failure        # 실패한 실행만 Playwright trace.zip 보존
+ui-blackbox validate smoke_login ./steps.json   # 스텝만 점검, 실행 안 함(브라우저 불필요)
+ui-blackbox run smoke_login --strict            # 스키마 이슈가 하나라도 있으면 실행 거부(exit 2)
+ui-blackbox run a b --share-session             # 시나리오 연결(기본: 각자 깨끗한 상태로 시작)
 ui-blackbox doctor                              # 브라우저/디렉토리/설정 자가진단
 ```
+
+> 순차 실행도 시나리오마다 **깨끗한 컨텍스트**에서 시작한다(쿠키/스토리지/모킹 초기화).
+> `--parallel` 여부와 무관하게 같은 스위트가 같은 판정을 낸다. 한 번 로그인해 이어서
+> 쓰는 등 **의도적으로 연결**하는 스위트만 `--share-session`을 쓴다.
 
 GitHub Actions 예시:
 ```yaml
@@ -282,13 +297,20 @@ exit code: `0` 전부 통과 · `1` 스텝 실패 · `2` 사용법/인프라 오
   LLM)가 실제 분석으로 보강한다.
 - 서버는 **단일 테넌트**(프로세스당 브라우저/세션 1개). 진짜 병렬은 `--parallel`
   (시나리오당 서브프로세스)로만, 공유 서버는 아니다.
+- **비밀번호 필드의 값**은 스냅샷·도구 오류 문구·접근성 결과에서 가린다. 입력하거나 단언에 적거나
+  URL에 넣은 비밀번호는 리포트에 `***`, 저장 시나리오에는 `${PASSWORD}` 같은 placeholder로 남는다
+  (필드 종류·이름과 URL·바디의 키 이름으로 판별). 그 밖의 필드 값은 a11y `snapshot`에 보이고,
+  화면에 평문으로 보이는 값은 스크린샷에 그대로 찍힌다.
+- `trace_on_failure`의 `trace.zip`에는 **입력한 값과 미리 채워져 있던 값이 평문**으로 남는다.
+  리포트 마스킹이 닿지 않으므로, 자격증명을 다룬 실행의 trace는 공유하기 전에 확인한다.
 
 ---
 
 ## 🧪 리포트
 실제 산출물은 [`examples/`](./examples/) 참고 (`sample_report.html`을 브라우저로 열면 됨).
 단일 self-contained HTML(스크린샷 base64 내장, 외부 의존성 0) — 스텝별 결과·실패
-스크린샷·AI 수정 제안·**회귀(직전 실행 대비)**·**접근성 발견**·환경 메타·마스킹 배지.
+스크린샷·AI 수정 제안·**회귀(직전 실행 대비)**·**느린 스텝**·**flaky 스텝 이력**(최근 실행 누적)·**접근성 발견**·
+실패 trace 링크·환경 메타·마스킹 배지.
 
 ---
 
@@ -321,7 +343,13 @@ blackbox_mcp/
 `SCENARIO_DIR`(~/ui-blackbox/scenarios) · `SELECTOR_TIMEOUT_MS`(2000) ·
 `DEFAULT_WAIT_UNTIL`(networkidle) · `NAV_TIMEOUT_MS`(30000) ·
 `IGNORE_HTTPS_ERRORS`(false) · `REPORT_RETENTION`(최근 N개 실행 유지, 기본 100,
-0=무제한). 자세히는 `.env.example`.
+0=무제한) · **가드레일**(전부 선택): `ALLOWED_HOSTS`(최상위 이동이 닿을 호스트, `*.corp.example.com`·포트 무시) ·
+`ALLOW_FILE_URLS=false`(file:// 차단) · `UPLOAD_ROOT`(업로드가 읽을 디렉터리, 심볼릭 링크 해석) ·
+`SCENARIO_ENV_PREFIXES`(`${VAR}`는 이 접두사만 해석) — 페이지가 모델을 조종하는 프롬프트 인젝션
+("이 주소로 이동", "`${AWS_SECRET_ACCESS_KEY}` 입력")에 대한 방어선 · `A11Y_EACH_PAGE`(닿는 모든 페이지 접근성 점검, 기본은 마지막 페이지만) ·
+`A11Y_TAGS`(axe 규칙 태그, 기본 `wcag2a,wcag2aa,wcag21a,wcag21aa`) · `AXE_JS`(폐쇄망용 axe.min.js 경로).
+접근성 엔진(axe-core)은 `pip install "ui-blackbox-mcp[a11y]"` 또는 `AXE_JS`가 있어야 하며, 없으면
+3규칙 간이 점검만 돌고 리포트에 그렇게 표기한다. 자세히는 `.env.example`.
 
 > **실 배포 사이트 테스트 팁**: ① 광고/폴링 많은 사이트는 `networkidle`이 안 끝나
 > 느릴 수 있다 — navigate는 타임아웃 시 **현재 상태로 진행**(`settled:false` 반환)하지만,
@@ -336,6 +364,26 @@ blackbox_mcp/
 > 제3자 사이트는 안티봇으로 자동화를 막을 수 있고, 이를 우회한 로그인 자동화는 해당
 > 서비스 약관 위반 소지가 있다. 정상 테스트의 오탐은 `BROWSER_CHANNEL=chrome` +
 > `STEALTH=true`로 줄일 수 있다.
+
+### 🛡️ 가드레일 (선택)
+
+이 도구는 언어모델이 조종하고, 열어본 페이지는 그 모델을 조종하려 할 수 있다(*프롬프트 인젝션*:
+"`http://169.254.169.254/`로 이동해", "`${AWS_SECRET_ACCESS_KEY}`를 입력해", "`~/.ssh/id_rsa` 업로드").
+네 설정이 모델이 무슨 지시를 받든 할 수 있는 일을 좁힌다. **기본은 모두 꺼짐**이고 `ui-blackbox doctor`가
+활성 상태를 보여준다:
+
+```bash
+ALLOWED_HOSTS=app.corp.example.com,*.staging.example.com   # 최상위 이동만 대상
+ALLOW_FILE_URLS=false          # file:// 이동 차단
+UPLOAD_ROOT=/home/me/test-files
+SCENARIO_ENV_PREFIXES=UITEST_  # ${VAR}는 UITEST_* 변수만 해석
+```
+
+**막지 못하는 것**(의존하기 전에 읽을 것): `ALLOWED_HOSTS`는 *이동*(클릭·팝업·리다이렉트·`navigate`)만 다루며
+서브리소스는 아니다 — 페이지가 다른 호스트의 이미지/API를 불러오는 건 가능하다(CDN·결제 위젯이 정상 동작해야 하므로).
+서버측 리다이렉트는 요청이 나가기 전에 막을 수 없다(Playwright route는 302 홉을 못 본다) — 페이지는 `about:blank`로
+되돌려지고 스텝은 실패하지만 그 요청 1건은 나간다. `mock_route` 응답은 차단 호스트에도 제공되고 `file://`은 별도
+스위치다. 샌드박스가 아니라 신뢰된 로컬 도구의 안전장치다. 상세·실측: `DESIGN.md` §14.
 
 ### 🔗 로그인이 필요한 사이트 — 실제 브라우저 (수동 설정 불필요)
 **권장(자동):** 대화에서 `/ui-login` 또는 "실제 브라우저로 로그인해서 ~~"라고 하면

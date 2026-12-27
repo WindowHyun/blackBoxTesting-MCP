@@ -12,8 +12,10 @@ import logging
 import os
 from typing import Any
 
+from .. import guard
 from ..config import CONFIG, effective_browser
-from .listeners import EventBuffers, attach
+from ..testing import secrets
+from .listeners import EventBuffers, NetworkEntry, attach
 
 log = logging.getLogger(__name__)
 
@@ -121,6 +123,13 @@ class BrowserSession:
         self._cdp = False          # attached to a user-owned browser via CDP
         self._persistent = False   # launched a real browser with a saved profile
         self._persistent_opts: dict | None = None
+        # Context-level overrides from set_viewport (a device descriptor and/or a
+        # viewport size). Re-applied by _new_context so reset_session keeps the
+        # emulation — it is configuration (like the proxy), not page state.
+        self._emulation: dict = {}
+        # Real-browser modes keep their own window: its size before set_viewport,
+        # so reset can give it back.
+        self._window_sizes: dict = {}
         # Current iframe context for CT-09 as a chain (outer → inner); empty ==
         # main page. A list, not a single selector: nested iframes are only
         # reachable by chaining frame_locator() calls — no selector string can
@@ -129,6 +138,12 @@ class BrowserSession:
         # Pending "the popup we just adopted is still loading" task — see
         # _adopt_page/settle.
         self._page_ready: Any = None
+        # ALLOWED_HOSTS: pending "send the page that was redirected somewhere
+        # forbidden back to about:blank" task (see _on_frame_navigated).
+        self._guard_task: Any = None
+        # Why the last forbidden commit was undone (the undo itself leaves the page
+        # on about:blank, which looks innocent — navigate needs the reason).
+        self._guard_reason: str | None = None
         self.buffers = EventBuffers()
         # Serializes lifecycle mutations (reset / switch_to_persistent /
         # restart / close) against EACH OTHER, so two lifecycle ops can't tear
@@ -157,6 +172,7 @@ class BrowserSession:
                               else await self._context.new_page())
                 self._frame_chain = []
                 self.buffers.clear()
+                await guard.install_route_guard(self._context, self.buffers)
                 self._watch_page(self._page)
                 self._track_pages()
                 log.info("BrowserSession attached over CDP: %s", CONFIG.cdp_url)
@@ -199,13 +215,14 @@ class BrowserSession:
             CONFIG.browser, used, CONFIG.headless, CONFIG.stealth,
         )
 
-    async def _new_context(self, storage_state: str | None = None) -> None:
-        ctx_kwargs: dict = {**_context_kwargs()}
+    async def _new_context(self, storage_state: str | dict | None = None) -> None:
+        ctx_kwargs: dict = {**_context_kwargs(), **self._emulation}
         if storage_state is not None:
             # Restore cookies/localStorage exported by save_state — auth reuse
             # without a persistent profile (works headless/CI).
             ctx_kwargs["storage_state"] = storage_state
         self._context = await self._browser.new_context(**ctx_kwargs)
+        await guard.install_route_guard(self._context, self.buffers)
         if CONFIG.stealth:
             # hide the most obvious automation signal
             await self._context.add_init_script(
@@ -221,6 +238,74 @@ class BrowserSession:
         """BR-04: wipe context (cookies/session/storage) + buffers, fresh page."""
         async with self._op_lock:
             await self._reset_impl()
+
+    # ── viewport / device emulation ──────────────────────────────
+    def _owns_context(self) -> bool:
+        return not (self._cdp or self._persistent)
+
+    def viewport_size(self) -> dict | None:
+        try:
+            return self.page.viewport_size
+        except Exception:
+            return None
+
+    async def apply_viewport(self, width: int, height: int) -> None:
+        """Resize every open page. For a context we own, also remember the size
+        so a reset_session / new context starts at it. (A tab opened later in
+        the SAME context keeps the context default — Playwright sizes pages, not
+        the context, once it exists.)"""
+        async with self._op_lock:
+            size = {"width": width, "height": height}
+            if self._owns_context():
+                self._emulation["viewport"] = size
+                pages = list(self._context.pages)
+            else:
+                pages = [self.page]
+                if self.page not in self._window_sizes:
+                    self._window_sizes[self.page] = self.page.viewport_size or (
+                        await self.page.evaluate(
+                            "() => ({width: innerWidth, height: innerHeight})"))
+            for pg in pages:
+                await pg.set_viewport_size(size)
+
+    async def apply_device(self, name: str) -> dict:
+        """Emulate a Playwright device descriptor (UA, viewport, DPR, touch,
+        is_mobile). Those are context-level, so the context is recreated —
+        cookies/localStorage are carried over, the page and any mock_route are
+        not. Chromium keeps running: only the descriptor's settings are applied,
+        not the named browser engine."""
+        async with self._op_lock:
+            if not self._owns_context():
+                raise RuntimeError(
+                    "device emulation needs a context we own — real-browser modes "
+                    "(CDP/persistent profile) keep their own window; use width/height.")
+            desc = dict(self._pw.devices[name])
+            desc.pop("default_browser_type", None)
+            state = await self._context.storage_state()
+            await self._context.close()
+            self._emulation = desc
+            await self._new_context(storage_state=state)
+            return desc
+
+    async def clear_emulation(self) -> None:
+        """Back to the configured defaults (VIEWPORT/stealth), device included."""
+        async with self._op_lock:
+            had_device = any(k != "viewport" for k in self._emulation)
+            self._emulation = {}
+            if not self._owns_context():
+                for pg, size in self._window_sizes.items():
+                    if not pg.is_closed():
+                        await pg.set_viewport_size(size)
+                self._window_sizes.clear()
+                return
+            if had_device:
+                state = await self._context.storage_state()
+                await self._context.close()
+                await self._new_context(storage_state=state)
+            else:
+                size = _context_kwargs().get("viewport") or {"width": 1280, "height": 720}
+                for pg in list(self._context.pages):
+                    await pg.set_viewport_size(size)
 
     async def load_storage_state(self, path: str) -> None:
         """Replace the context with a fresh one seeded from a storage-state file
@@ -313,6 +398,7 @@ class BrowserSession:
         self._persistent, self._cdp = True, False
         self._frame_chain = []
         self.buffers.clear()
+        await guard.install_route_guard(self._context, self.buffers)
         self._watch_page(self._page)
         self._track_pages()
         log.info("BrowserSession → real persistent browser (%s, profile=%s)", used, profile)
@@ -473,6 +559,7 @@ class BrowserSession:
         page._bbx_watched = True
         attach(page, self.buffers)
         page.on("close", lambda: self._on_page_closed(page))
+        page.on("framenavigated", self._on_frame_navigated)
 
     def _adopt_page(self, page) -> None:
         """Follow a popup/new tab so a flow that opens one keeps working.
@@ -516,6 +603,58 @@ class BrowserSession:
         except Exception:
             pass
 
+    def _on_frame_navigated(self, frame) -> None:
+        """ALLOWED_HOSTS backstop for server-side redirects (routes never see the
+        302 hop): a main frame that COMMITTED on a forbidden host is replaced by
+        about:blank before any tool reads it, and the violation is recorded."""
+        if not guard.active():
+            return
+        try:
+            if frame.parent_frame is not None:
+                return
+            url = frame.url
+            page = frame.page
+        except Exception:
+            return
+        reason = guard.check_url(url)
+        if reason is None:
+            return
+        from ..testing.secrets import redact_url
+        self._guard_reason = reason
+        self.buffers.add_network(NetworkEntry(
+            url=redact_url(url), method="GET",
+            failure=f"blocked: {reason} (리다이렉트로 도착 — about:blank로 되돌림)"))
+        self._guard_task = asyncio.ensure_future(self._neutralize(page))
+
+    @staticmethod
+    async def _neutralize(page) -> None:
+        try:
+            await page.goto("about:blank")
+        except Exception:
+            pass
+
+    async def enforce_navigation_policy(self) -> str | None:
+        """After a navigation: if the page ended on a forbidden host, make sure it
+        is neutralized and return the reason (else None). Used by ``navigate`` so
+        its result can say so instead of reporting the forbidden page's title."""
+        task, self._guard_task = self._guard_task, None
+        if task is not None:
+            try:
+                await task
+            except Exception:
+                pass
+        recorded, self._guard_reason = self._guard_reason, None
+        if recorded:
+            return recorded
+        try:
+            url = self.page.url
+        except Exception:
+            return None
+        reason = guard.check_url(url)
+        if reason:
+            await self._neutralize(self.page)
+        return reason
+
     async def settle(self) -> None:
         """Await a pending popup load, if any. Cheap no-op otherwise.
 
@@ -523,6 +662,12 @@ class BrowserSession:
         popup timing is handled in one place instead of every tool remembering
         to wait.
         """
+        guard_task, self._guard_task = self._guard_task, None
+        if guard_task is not None:           # a forbidden redirect is being undone
+            try:
+                await guard_task
+            except Exception:
+                pass
         task, self._page_ready = self._page_ready, None
         if task is None or task.done():
             return
@@ -625,6 +770,14 @@ async def get_session() -> BrowserSession:
     # serialize shutdown/restart behind an unrelated page load.
     await session.settle()
     return session
+
+
+def forget_resolved_secrets() -> None:
+    """The end of a flow: drop the ${VAR} scrub registry, taking those values out
+    of the live evidence first (it stays readable). Starts no browser."""
+    if _SESSION is not None:
+        _SESSION.buffers.rewrite_text(secrets.scrub)
+    secrets.clear_registry()
 
 
 async def close_session() -> None:

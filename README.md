@@ -224,6 +224,7 @@ the request.
 | `/ui-login` | task, url | **Switch to real Chrome (persistent login)** then test a site that needs auth |
 | `/ui-generate` | description, url, name | Analyze a page → generate & save a reusable scenario |
 | `/ui-sync` | name, url | Change detection: diff a saved scenario against the current page, update & re-run |
+| **`/ui-explore`** | url, focus, mode | **Analyze the screen → derive test cases → show the list for approval → run → report** (`mode=auto` skips the approval wait but still excludes irreversible actions) |
 
 Example: `/ui-test` → `open example.com, click the login button, take a screenshot`
 
@@ -235,18 +236,19 @@ Example: `/ui-test` → `open example.com, click the login button, take a screen
 
 ---
 
-## 🧰 MCP Tools (30)
+## 🧰 MCP Tools (37)
 
 | Group | Tools |
 |---|---|
-| Core | `navigate` · `snapshot` (a11y/dom) · `screenshot` · `interact` · `assert_` · `get_console_logs` · `get_network_errors` |
+| Core | `navigate` · `snapshot` (a11y/dom) · `screenshot` · `interact` · `assert_` (text/URL/count **+ value · enabled · checked · attribute · hidden**, `timeout_ms` auto-retry) · `get_console_logs` · `get_network_errors` · **`assert_request`** (verify the page *sent* `POST /api/orders` with the right body/status — or sent nothing) · `get_requests` (full request log, credentials masked) · **`check_accessibility`** (WCAG 2.x audit of the current page via axe-core — contrast, labels, names, ARIA; `pip install "ui-blackbox-mcp[a11y]"`) · **`set_viewport`** (resize, or emulate `iPhone 13`/`Pixel 7`/… with touch + mobile UA; login cookies survive) |
 | Extended | `wait` · `switch_frame` · `expect_dialog` · `get_dialogs` · `reset_session` · `use_real_browser` · `dismiss_banners` · `status` |
 | Popups & tabs | `expect_popup` · `list_tabs` · `switch_tab` — deterministic popup handling and a way back to the opener |
 | Files | `interact(action="upload")` · `expect_download` — attachment upload, and download verified by name/extension/size |
 | Auth state | `save_state` · `load_state` · `list_states` — export login (cookies+localStorage) once, reuse headless/in CI, swap roles |
 | Network mock | `mock_route` · `unmock_route` — deterministic offline responses for flaky/unbuilt APIs |
-| Scenario & report | `run_scenario` (incl. `trace_on_failure`) · `generate_scenario` · `save_report` |
-| Library | `save_scenario` · `load_scenario` · `list_scenarios` |
+| Scenario & report | `run_scenario` (incl. `trace_on_failure`) · `generate_scenario` · `save_recorded_as_scenario` (turn the chat flow you just ran into a re-runnable scenario — typed credentials become `${PASSWORD}`-style placeholders, never stored) · `save_report` |
+| **Analyze → cases** | `analyze_page` — read-only scan of form constraints (required/type/pattern/min·max/maxlength/select options), headings, links, tables, modals, iframes, load-time errors → returns **case seeds** (happy path · required · format · boundary · state · navigation · health) |
+| Library | `save_scenario` · `load_scenario` · `list_scenarios` · `validate_scenario` — lint steps (typo'd keys, wrong types, unset `${VAR}`) without running them |
 
 ### 🎯 무엇을 잡고 무엇을 놓치는가
 
@@ -282,11 +284,23 @@ runner, same reports, plus an exit code and JUnit XML:
 ui-blackbox run smoke_login                     # library scenario → exit 0/1
 ui-blackbox run ./steps.json --format all       # a steps .json file
 ui-blackbox run a b c --junit results.xml       # suite + JUnit for CI
-ui-blackbox run a b c --parallel 3              # one isolated subprocess each
+ui-blackbox run a b c --parallel 3 --junit r.xml  # one isolated subprocess each, ONE merged JUnit
+ui-blackbox run smoke --a11y-each-page           # accessibility audit on every page the run lands on
+ui-blackbox run --all --tag smoke               # whole library, only scenarios with a 'smoke'-tagged step
+ui-blackbox run --all --priority high           # …or a priority (repeat a flag = any of)
+ui-blackbox list --tag 'JIRA-*'                 # preview what a filter selects (globs ok)
 ui-blackbox run a b c --parallel 3 --timeout 300  # per-scenario watchdog (sec)
 ui-blackbox run smoke --trace-on-failure        # keep a Playwright trace.zip only on failure
+ui-blackbox validate smoke_login ./steps.json   # lint steps, run nothing (no browser)
+ui-blackbox run smoke_login --strict            # refuse to run (exit 2) on ANY schema issue
+ui-blackbox run a b --share-session             # chain scenarios (default: each starts clean)
 ui-blackbox doctor                              # browser/dirs/config self-check
 ```
+
+> Sequential runs share one browser but each scenario starts from a **clean
+> context** (cookies/storage/mocks wiped), so a suite reaches the same verdict
+> with or without `--parallel`. Pass `--share-session` for suites that
+> deliberately chain — log in once, reuse the session.
 
 GitHub Actions sketch:
 ```yaml
@@ -299,6 +313,11 @@ Exit codes: `0` all passed · `1` a step failed · `2` usage/infra error.
 In chat, the `status` tool reports version/mode/liveness for debugging.
 
 **Good to know:**
+- **Misspelled optional keys are ignored, not rejected** — `"retyr": 2` runs with no
+  retries, `"expect_staus": 404` falls back to the default verdict. Every run now records
+  these under `validation` in the report (JSON/MD/HTML "스키마" chapter) without changing
+  the verdict; `ui-blackbox validate` lints ahead of time and `--strict` makes any issue a
+  hard stop. Keys starting with `_` are treated as comments.
 - `navigate` **fails on HTTP ≥ 400** (a 500/404 is not a green step). Add
   `"expect_status": 404` to a step to assert an error page on purpose.
 - Failure `reason`/`suggestion` in a CLI report are **rule-based hints**; in
@@ -306,6 +325,15 @@ In chat, the `status` tool reports version/mode/liveness for debugging.
 - The server is **single-tenant** — one browser/session per process. True
   parallelism is via `--parallel` (one subprocess per scenario), not a shared
   server.
+- **Password field values** are masked in snapshots, tool error messages and
+  accessibility findings. A password you type, assert on or put in a URL is
+  written as `***` in reports and as a `${PASSWORD}`-style placeholder in saved
+  scenarios, recognised by the field's type and name or the URL/body key name.
+  Other fields' values do show in the a11y `snapshot`, and anything readable on
+  screen is in the screenshots.
+- A `trace_on_failure` `trace.zip` holds **typed and pre-filled values in
+  plaintext** — report masking does not reach it. Check a trace from a run that
+  handled credentials before sharing it.
 
 ---
 
@@ -313,7 +341,8 @@ In chat, the `status` tool reports version/mode/liveness for debugging.
 See [`examples/`](./examples/) for real output (open `sample_report.html` in a browser).
 A single self-contained HTML (screenshots inlined as base64, zero external deps) —
 per-step results · failure screenshots · AI fix suggestions · **regression (vs the
-previous run)** · **a11y findings** · environment metadata · masking badges.
+previous run)** · **slow steps** · **flaky-step history** (across recent runs) · **a11y findings** ·
+failure-trace link · environment metadata · masking badges.
 
 ---
 
@@ -355,6 +384,8 @@ Details in `.env.example`.
 |---|---|
 | `PROXY_SERVER` | Proxy for **browser traffic**, e.g. `http://proxy.corp:8080`. Falls back to `HTTPS_PROXY`/`HTTP_PROXY`. Chromium ignores the OS/env proxy on some platforms and never picks up its credentials, so set this explicitly. |
 | `PROXY_USERNAME` / `PROXY_PASSWORD` | Authenticating proxy. Without them the browser raises a native auth dialog no automation can answer. |
+| `ALLOWED_HOSTS` / `ALLOW_FILE_URLS` / `UPLOAD_ROOT` / `SCENARIO_ENV_PREFIXES` | **Guardrails** (all opt-in): hosts a top-level navigation may reach (`*.corp.example.com`, port ignored) · `false` blocks `file://` · directories `interact(upload)` may read (symlinks resolved) · only `${VAR}` names with these prefixes resolve. Defence against a page prompt-injecting the model ("open http://169.254.169.254", "type `${AWS_SECRET_ACCESS_KEY}`"). See *Guardrails* below for what they do **not** cover. |
+| `A11Y_EACH_PAGE` / `A11Y_TAGS` / `AXE_JS` | Accessibility audit: audit **every page** the flow lands on (default: final page only) · axe rule tags (default `wcag2a,wcag2aa,wcag21a,wcag21aa`; add `best-practice`) · path to a vendored `axe.min.js` for closed networks. Needs the `[a11y]` extra or `AXE_JS`; without an engine a 3-rule heuristic runs and the report says so. |
 | `PROXY_BYPASS` | Comma list of hosts to reach directly (falls back to `NO_PROXY`). |
 | `HTTP_USERNAME` / `HTTP_PASSWORD` | HTTP Basic/Digest auth, common on internal staging. |
 | `AUTH_SERVER_ALLOWLIST` | Hosts Chromium may auto-negotiate **NTLM/Kerberos SSO** with, e.g. `*.corp.example.com`. |
@@ -390,6 +421,29 @@ ui-blackbox doctor --url https://intranet.corp.example.com
 > sites may block automation with anti-bot measures, and bypassing those for login
 > automation can violate their terms of service. False-positives on legitimate tests
 > can be reduced with `BROWSER_CHANNEL=chrome` + `STEALTH=true`.
+
+### 🛡️ Guardrails (opt-in)
+
+The tool is driven by a language model, and the pages it opens can try to steer that
+model (*prompt injection*: "open `http://169.254.169.254/`", "type `${AWS_SECRET_ACCESS_KEY}`
+into this form", "upload `~/.ssh/id_rsa`"). Four settings narrow what it will do whatever it
+is told; **all are off by default**, and `ui-blackbox doctor` shows what is active:
+
+```bash
+ALLOWED_HOSTS=app.corp.example.com,*.staging.example.com   # top-level navigations only
+ALLOW_FILE_URLS=false          # no file:// navigation
+UPLOAD_ROOT=/home/me/test-files
+SCENARIO_ENV_PREFIXES=UITEST_  # ${VAR} resolves only UITEST_* variables
+```
+
+What they do **not** cover — read this before relying on them: `ALLOWED_HOSTS` governs
+*navigations* (clicks, popups, redirects, `navigate`), **not** sub-resources — a page can still
+load an image or call an API on another host, because real sites need CDNs and payment
+widgets. A server-side redirect to a forbidden host cannot be stopped before the request
+leaves (Playwright's routes never see a 302 hop); the page is sent back to `about:blank`
+and the step fails, but that one request was made. `mock_route` responses are served even for
+blocked hosts, and `file://` is a separate switch. It is a safety rail for a trusted local
+tool, not a sandbox. Details and measurements: `DESIGN.md` §14.
 
 ### 🔗 Sites that require login — real browser (no manual setup)
 **Recommended (automatic):** say `/ui-login` or *"log in with a real browser and …"*

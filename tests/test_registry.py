@@ -72,7 +72,9 @@ def test_prompt_primers_reference_real_tools():
     named = set(re.findall(r"`([a-z_]+)`", text)) | {
         t.strip() for t in re.findall(r"[:·] ([a-z_ ·]+)", only)
         for t in t.split("·")}
-    step_fields = {"expect_status"}  # scenario step field, not a tool
+    from blackbox_mcp.tools.assertion import _KINDS
+    # scenario step field / assert_ kinds (single source), not tools
+    step_fields = {"expect_status"} | set(_KINDS)
     unknown = {n for n in named if n and " " not in n} - real - step_fields
     assert not unknown, f"prompts reference nonexistent tools: {unknown}"
 

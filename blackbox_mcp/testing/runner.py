@@ -22,6 +22,7 @@ from datetime import datetime
 from typing import Any
 
 from ..browser import get_session
+from ..browser.session import forget_resolved_secrets
 from ..config import CONFIG, effective_browser
 from ..tools.assertion import assert_
 from ..tools.dialog import expect_dialog
@@ -31,12 +32,14 @@ from ..tools.interact import interact
 from ..tools.navigate import navigate
 from ..tools.mock import mock_route, unmock_route
 from ..tools.popup import expect_popup
+from ..tools.request import assert_request
 from ..tools.session import reset_session
 from ..tools.snapshot import snapshot
 from ..tools.state import load_state, save_state
 from ..tools.tabs import switch_tab
+from ..tools.viewport import set_viewport
 from ..tools.wait import wait
-from . import report, secrets
+from . import a11y, report, schema, secrets
 
 
 def empty_result(name: str) -> dict[str, Any]:
@@ -60,29 +63,18 @@ def _append_skipped(result: dict, steps: list[dict], *, failed_idx: int) -> None
     records so summaries/JUnit/renderers see the whole scenario, not a
     silently truncated one."""
     for j, rest in enumerate(steps[failed_idx:], start=failed_idx + 1):
-        result["steps"].append(secrets.scrub_record({
-            "step": j,
-            "action": rest.get("action"),
-            "raw": secrets.mask_step(rest),
-            "selector_input": rest.get("selector") or rest.get("target"),
-            "resolved_by": None,
-            "expected": None,
-            "actual": f"not run (step {failed_idx} failed)",
-            "passed": False,
-            "skipped": True,
-            "duration_ms": 0,
-            "screenshot": None,
-            "page_url": None,
-            "tag": rest.get("tag"),
-            "priority": rest.get("priority"),
-            "retries": 0,
-            "console_errors": [],
-            "network_errors": [],
-            "dialogs": [],
-            "severity": None,
-            "ai_reason": "이전 스텝 실패로 미실행",
-            "ai_suggestion": None,
-        }))
+        result["steps"].append(secrets.scrub_record(report.step_record(
+            step=j,
+            action=rest.get("action"),
+            raw=secrets.mask_step(rest),
+            selector_input=rest.get("selector") or rest.get("target"),
+            actual=f"not run (step {failed_idx} failed)",
+            passed=False,
+            skipped=True,
+            tag=rest.get("tag"),
+            priority=rest.get("priority"),
+            ai_reason="이전 스텝 실패로 미실행",
+        )))
 
 
 def _resolve_step(step: dict) -> tuple[dict, list[str]]:
@@ -111,14 +103,31 @@ def _resolve_step(step: dict) -> tuple[dict, list[str]]:
     return out, missing
 
 
+def _blocked_vars(step: dict) -> list[str]:
+    """${VAR} names in a step that SCENARIO_ENV_PREFIXES refuses to resolve."""
+    blocked: list[str] = []
+    for value in step.values():
+        for name in secrets.blocked_vars(value):
+            if name not in blocked:
+                blocked.append(name)
+    return blocked
+
+
 async def _dispatch(step: dict) -> dict:
     """Resolve ``${VAR}`` across the step, run it, and annotate missing vars."""
     resolved, missing = _resolve_step(step)
+    blocked = _blocked_vars(step)
     out = await _dispatch_resolved(resolved)
+    notes = []
     if missing:
-        note = (f"env var(s) not set: {', '.join(missing)} — "
-                "the literal ${...} placeholder was used")
+        notes.append(f"env var(s) not set: {', '.join(missing)} — "
+                     "the literal ${...} placeholder was used")
+    if blocked:
+        notes.append(f"env var(s) blocked by SCENARIO_ENV_PREFIXES: {', '.join(blocked)} — "
+                     "the literal ${...} placeholder was used")
+    if notes:
         prev = out.get("ai_suggestion")
+        note = " · ".join(notes)
         out["ai_suggestion"] = f"{prev} · {note}" if prev else note
     return out
 
@@ -134,7 +143,8 @@ async def _dispatch_resolved(step: dict) -> dict:
     # Clear errors for malformed steps (common with LLM-authored scenarios) —
     # better than a bare KeyError surfaced as a generic exception.
     _required = {"navigate": ["url"], "interact": ["selector"],
-                 "assert": ["kind", "target"], "assert_": ["kind", "target"]}
+                 "assert": ["kind", "target"], "assert_": ["kind", "target"],
+                 "assert_request": ["url_contains"]}
     missing = [k for k in _required.get(action, []) if k not in step]
     if missing:
         out.update(actual=f"missing required field(s): {', '.join(missing)}",
@@ -151,6 +161,7 @@ async def _dispatch_resolved(step: dict) -> dict:
             # status-based verdict would wrongly read the absent status as "fine".
             out.update(expected=(f"HTTP {expect}" if expect is not None else "도착 (2xx/3xx)"),
                        actual=res["error"], passed=False,
+                       severity_hint=report.severity_hint("navigate", res),
                        ai_reason="navigation failed before a response",
                        ai_suggestion="확인: URL/DNS, 프록시(PROXY_SERVER), 인증서"
                                      "(IGNORE_HTTPS_ERRORS), 사내망 접근 권한")
@@ -159,15 +170,24 @@ async def _dispatch_resolved(step: dict) -> dict:
             ok = status == expect
             reason = f"expected HTTP {expect}, got {status}"
             suggestion = None if ok else f"server returned {status}, not {expect}"
+            # expect_status IS an assertion on the navigate, so a mismatch that
+            # is NOT a server error (expected 500 via a mock, got 200) is an
+            # assertion failure — severity_hint below only speaks for 4xx/5xx.
+            if not ok:
+                out["severity_hint"] = "assertion"
         else:
             # status is None on file:// or when the settle timed out (no response
             # object) — treat as reachable. A real 4xx/5xx is a failed load.
             ok = status is None or status < 400
-            reason = f"navigated to {res.get('url')} (status {status})"
+            reason = f"navigated to {secrets.url_field(res.get('url'))} (status {status})"
             suggestion = None if ok else (f"navigation returned HTTP {status} — server "
                                           "error or missing page (set expect_status to allow)")
         out.update(expected=(f"HTTP {expect}" if expect is not None else "도착 (2xx/3xx)"),
                    actual=f"“{res.get('title')}” · HTTP {status}",
+                   # a real 4xx/5xx outranks the assertion framing: "the server
+                   # errored" is the more actionable finding.
+                   severity_hint=(report.severity_hint("navigate", res)
+                                  or out.get("severity_hint")),
                    passed=ok, ai_reason=reason, ai_suggestion=suggestion)
         if not res.get("settled"):
             out["ai_reason"] += " · load not settled (proceeded on timeout)"
@@ -183,12 +203,48 @@ async def _dispatch_resolved(step: dict) -> dict:
             out["ai_suggestion"] = "element not found or not actionable — selector may have changed"
 
     elif action in ("assert", "assert_"):
-        res = await assert_(step["kind"], step["target"], step.get("expected"))
-        out.update(expected=step.get("expected") or step["kind"], actual=res.get("actual"),
-                   passed=bool(res.get("passed")))
+        res = await assert_(step["kind"], step["target"], step.get("expected"),
+                            step.get("timeout_ms") or 0)
+        # res["expected"] is already masked for a credential field's value_is.
+        out.update(expected=res.get("expected") or step["kind"], actual=res.get("actual"),
+                   passed=bool(res.get("passed")), sensitive=bool(res.get("sensitive")))
         out["ai_reason"] = f"{step['kind']} {'held' if res.get('passed') else 'did not hold'}"
         if not res.get("passed"):
             out["ai_suggestion"] = f"expected {step['kind']} on '{step['target']}' — verify the target"
+
+    elif action == "assert_request":
+        res = await assert_request(
+            step["url_contains"], step.get("method"), step.get("status"),
+            step.get("body_contains"), step.get("count"), step.get("scope", "action"),
+            step.get("timeout_ms") or 0)
+        want = " ".join(str(x) for x in (step.get("method"),
+                                         secrets.redact_fragment(step["url_contains"])) if x)
+        # body_contains/URLs can carry resolved secrets: show the redacted forms
+        out.update(expected=secrets.redact_url(want), actual=res.get("actual"),
+                   passed=bool(res.get("passed")))
+        out["ai_reason"] = f"요청 {'발견' if res.get('passed') else '조건 불일치'}"
+        if not res.get("passed"):
+            seen = res.get("recent_requests") or []
+            tail = (" · 최근 요청: " + "; ".join(
+                f"{r['method']} {r['url']}" + (f"→{r['status']}" if "status" in r else "")
+                for r in seen[-3:])) if seen else " · 이 구간에 요청이 없습니다"
+            out["ai_suggestion"] = (res.get("hint") or
+                                    "url_contains/method/status 조건과 scope를 확인") + tail
+
+    elif action == "set_viewport":
+        res = await set_viewport(step.get("width"), step.get("height"), step.get("device"),
+                                 bool(step.get("reset", False)))
+        vs = res.get("viewport") or {}
+        shown = (f"{vs.get('width')}x{vs.get('height')}" if vs else
+                 (res.get("error") or "ok"))
+        out.update(expected=step.get("device") or ("reset" if step.get("reset") else
+                   f"{step.get('width')}x{step.get('height')}"),
+                   actual=shown, passed=bool(res.get("ok")),
+                   ai_reason=f"viewport {res.get('mode') or 'unchanged'}")
+        if not res.get("ok"):
+            out["ai_suggestion"] = res.get("error") or "viewport 변경 실패"
+            if res.get("did_you_mean"):
+                out["ai_suggestion"] += f" — 혹시: {', '.join(res['did_you_mean'][:3])}"
 
     elif action == "snapshot":
         snap = await snapshot(step.get("mode", "a11y"), step.get("focus"), step.get("depth"))
@@ -300,9 +356,14 @@ async def _dispatch_resolved(step: dict) -> dict:
                    ai_reason="explicit screenshot step", force_screenshot=True)
 
     elif action == "expect_dialog":
+        # timeout_ms must ride along: a dialog raised after a server round trip
+        # needs more than the default window, and dropping the field silently
+        # capped every expect_dialog step at it.
         res = await expect_dialog(step.get("dialog_action", "accept"),
                                   step.get("expected_text"), step.get("trigger"),
-                                  step.get("accept_text"))
+                                  step.get("accept_text"),
+                                  **({"timeout_ms": step["timeout_ms"]}
+                                     if "timeout_ms" in step else {}))
         out.update(expected=step.get("expected_text") or "dialog",
                    actual=res.get("message") or res.get("error"),
                    passed=bool(res.get("passed")),
@@ -326,24 +387,38 @@ async def run(
     screenshot_each: bool = False,
     trace_on_failure: bool = False,
     fail_on_js_error: bool = False,
+    a11y_each_page: bool | None = None,
 ) -> dict[str, Any]:
-    """Execute steps and return a structured result (DESIGN §6.1)."""
+    """Execute steps and return a structured result (DESIGN §6.1).
+
+    ``a11y_each_page``: audit every page the run lands on (URL change), not only
+    the final one; None → the ``A11Y_EACH_PAGE`` setting."""
     session = await get_session()
+    collector = a11y.A11yCollector(a11y_each_page)
     t0 = time.monotonic()
     result = empty_result(name)
     result["description"] = description
     result["meta"] = _meta(session)
     # What this report tested (PM/기획: "어느 대상의 리포트인가"). The raw step
-    # url keeps ${VAR} placeholders — never the resolved secret-bearing form.
-    result["meta"]["target_url"] = next(
+    # url keeps ${VAR} placeholders — never the resolved secret-bearing form —
+    # and a literal ?token= / user:pass@ in it is masked by name.
+    result["meta"]["target_url"] = secrets.url_field(next(
         (s.get("url") for s in steps if s.get("action") == "navigate" and s.get("url")),
-        None)
+        None))
     # One run id shared by this run's screenshots AND its report files (below,
     # via result["run_id"]) so retention keeps/deletes them together. Id leads
     # the screenshot tag so _STAMP_RE extracts it, not a digit in `name`.
     run_id = report.new_run_id()
     result["run_id"] = run_id
     run_tag = f"{run_id}_{name}"
+
+    # Authoring mistakes (typo'd optional keys, wrong types, unset ${VAR}).
+    # Informational only: the run itself is unchanged — each step still
+    # passes/fails exactly as it always did — but the report says up front that
+    # the scenario may not be doing what its author meant.
+    issues = schema.validate_steps(steps)
+    if issues:
+        result["validation"] = schema.as_validation(issues)
 
     # Playwright tracing: armed up front, kept only if the run fails —
     # trace.zip (DOM/network/console timeline, `playwright show-trace`) is far
@@ -422,29 +497,38 @@ async def run(
             reason += (f" · 예상치 못한 {surprise[0]['type']} 발생: "
                        f"{surprise[0]['message'][:80]!r} (자동 dismiss)")
 
-        result["steps"].append(secrets.scrub_record({
-            "step": idx,
-            "action": step.get("action"),
-            "raw": secrets.mask_step(step, sensitive_value=fields.get("sensitive", False)),
-            "selector_input": step.get("selector") or step.get("target"),
-            "resolved_by": fields.get("resolved_by"),
-            "expected": fields.get("expected"),
-            "actual": fields.get("actual"),
-            "passed": passed,
-            "duration_ms": duration_ms,
-            "screenshot": shot,
-            "page_url": page_url,
-            "tag": step.get("tag"),            # 요구사항/이슈 연결용 passthrough
-            "priority": step.get("priority"),  # 비즈니스 우선순위 passthrough
-            "retries": retries_used,
-            "console_errors": [e for e in new_console if e.get("level") == "error"],
-            "network_errors": new_network,
-            "dialogs": new_dialogs,
-            "severity": (_severity(step.get("action", ""), exc, failed_by_js)
-                         if not passed else None),
-            "ai_reason": reason,
-            "ai_suggestion": fields.get("ai_suggestion"),
-        }))
+        record = report.step_record(
+            step=idx,
+            action=step.get("action"),
+            raw=secrets.mask_step(step, sensitive_value=fields.get("sensitive", False)),
+            selector_input=step.get("selector") or step.get("target"),
+            resolved_by=fields.get("resolved_by"),
+            expected=fields.get("expected"),
+            actual=fields.get("actual"),
+            passed=passed,
+            duration_ms=duration_ms,
+            screenshot=shot,
+            page_url=page_url,
+            tag=step.get("tag"),            # 요구사항/이슈 연결용 passthrough
+            priority=step.get("priority"),  # 비즈니스 우선순위 passthrough
+            retries=retries_used,
+            console_errors=[e for e in new_console if e.get("level") == "error"],
+            network_errors=new_network,
+            dialogs=new_dialogs,
+            severity=(_severity(step.get("action", ""), exc, failed_by_js,
+                                hint=fields.get("severity_hint"))
+                      if not passed else None),
+            ai_reason=reason,
+            ai_suggestion=fields.get("ai_suggestion"),
+        )
+        # cap first, then scrub: scrubbing entries that are about to be dropped
+        # is wasted work on the exact pages that produce hundreds of them.
+        result["steps"].append(secrets.scrub_record(report.cap_evidence(record)))
+
+        try:
+            await collector.after_step(session.page)    # per-page a11y (opt-in)
+        except Exception:
+            pass                                        # never let an audit fail a step
 
         if not passed and not continue_on_fail:
             # The un-run remainder must not silently vanish from the report —
@@ -459,32 +543,16 @@ async def run(
         result["trace"] = await _stop_tracing(
             session, failed=result["summary"]["failed"] > 0, run_tag=run_tag)
 
-    result["a11y_findings"] = await _a11y_audit(session)   # SM-09
+    try:
+        result["a11y_findings"] = await collector.finish(session.page)   # SM-09
+    except Exception:
+        result["a11y_findings"] = []
+    result["a11y_engine"] = collector.engine
     report.compute_regression(result)                      # SM-07
     # Records are already scrubbed at append time, so the run's resolved secrets
     # can be dropped now — bounds growth and stops cross-scenario over-scrub (L1).
-    secrets.clear_registry()
+    forget_resolved_secrets()
     return result
-
-
-_A11Y_JS = """
-() => {
-  const out = [];
-  document.querySelectorAll('img:not([alt])').forEach(e =>
-    out.push({type: 'img-missing-alt', tag: 'img', info: (e.getAttribute('src')||'').slice(-40)}));
-  document.querySelectorAll('button, a[href]').forEach(e => {
-    const name = (e.getAttribute('aria-label') || e.textContent || '').trim();
-    if (!name) out.push({type: 'no-accessible-name', tag: e.tagName.toLowerCase()});
-  });
-  document.querySelectorAll('input:not([type=hidden]), select, textarea').forEach(e => {
-    const hasLabel = e.id && document.querySelector('label[for="' + e.id + '"]');
-    const aria = e.getAttribute('aria-label') || e.getAttribute('placeholder');
-    if (!hasLabel && !aria)
-      out.push({type: 'control-missing-label', tag: e.tagName.toLowerCase(), name: e.name || null});
-  });
-  return out.slice(0, 50);
-}
-"""
 
 
 async def _stop_tracing(session, *, failed: bool, run_tag: str) -> str | None:
@@ -506,11 +574,10 @@ async def _stop_tracing(session, *, failed: bool, run_tag: str) -> str | None:
 
 
 async def _a11y_audit(session) -> list[dict]:
-    """SM-09: cheap accessibility findings as a by-product of the page state."""
-    try:
-        return await session.page.evaluate(_A11Y_JS)
-    except Exception:
-        return []
+    """SM-09: accessibility findings of the page the run ended on (axe-core when
+    installed, heuristic otherwise — see testing/a11y)."""
+    findings, _engine = await a11y.audit(session.page)
+    return findings
 
 
 def _meta(session) -> dict[str, Any]:

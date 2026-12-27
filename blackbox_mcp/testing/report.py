@@ -10,6 +10,7 @@ base64 data URIs for single-file portability.
 from __future__ import annotations
 
 import base64
+import hashlib
 import html
 import json
 import math
@@ -35,6 +36,83 @@ def new_run_id() -> str:
     return _stamp()
 
 
+# The step schema (DESIGN §6.1) with a default per key. Both producers build
+# their records through step_record(), so adding a field is one edit here and
+# neither producer can silently omit one — the recorder used to drop `skipped`,
+# `tag`, `priority` and `retries`, which the renderers only tolerated because
+# every read is a .get().
+_STEP_DEFAULTS: dict = {
+    "step": 0,
+    "action": None,
+    "raw": {},
+    "selector_input": None,
+    "resolved_by": None,
+    "expected": None,
+    "actual": None,
+    "passed": False,
+    "skipped": False,
+    "duration_ms": 0,
+    "screenshot": None,
+    "page_url": None,
+    "tag": None,
+    "priority": None,
+    "retries": 0,
+    "console_errors": [],
+    "network_errors": [],
+    "dialogs": [],
+    "severity": None,
+    "ai_reason": "",
+    "ai_suggestion": None,
+    # {kind: n} for evidence trimmed by cap_evidence; absent (None) when the
+    # step's lists fit. Present means the report is deliberately partial, so a
+    # reader is never misled about how much was captured.
+    "evidence_dropped": None,
+}
+
+# Per-step cap on each evidence list. The session buffers are capped at 1000
+# TOTAL, which one step on a chatty page (SPA polling, third-party ads) can
+# consume by itself — and those lists ride both into the JSON report and into
+# run_scenario's MCP response, where they crowd out the result they exist to
+# explain.
+_MAX_STEP_EVIDENCE = 50
+
+
+def cap_evidence(record: dict) -> dict:
+    """Bound a step's evidence lists in place, recording what was dropped.
+
+    Keeps the FIRST N of each kind: within one step the earliest errors are
+    the root cause and the rest are usually the cascade from it.
+    """
+    dropped: dict[str, int] = {}
+    for key in ("console_errors", "network_errors", "dialogs"):
+        items = record.get(key) or []
+        if len(items) > _MAX_STEP_EVIDENCE:
+            dropped[key] = len(items) - _MAX_STEP_EVIDENCE
+            record[key] = items[:_MAX_STEP_EVIDENCE]
+    if dropped:
+        record["evidence_dropped"] = dropped
+    return record
+
+
+def step_record(**fields) -> dict:
+    """Build one DESIGN §6.1 step record: schema defaults, then the caller's
+    values. Keys are in schema order so a report reads the same from either
+    producer.
+
+    An unknown key raises: a typo'd field name would otherwise land in the
+    report as a dead key while the real one silently kept its default.
+    """
+    unknown = sorted(set(fields) - set(_STEP_DEFAULTS))
+    if unknown:
+        raise KeyError(
+            f"not in the step schema (DESIGN §6.1): {unknown} — "
+            f"add it to _STEP_DEFAULTS first")
+    record = {k: (v.copy() if isinstance(v, (list, dict)) else v)
+              for k, v in _STEP_DEFAULTS.items()}
+    record.update(fields)
+    return record
+
+
 def summarize(steps: list[dict]) -> dict:
     """The one summary shape (DESIGN §6.1) — runner and recorder both use this
     so a schema change happens in exactly one place.
@@ -53,19 +131,51 @@ def summarize(steps: list[dict]) -> dict:
             "pass_rate": round(passed / executed, 3) if executed else 0.0}
 
 
+def severity_hint(action: str, result) -> str | None:
+    """A cause the DISPATCHER knows, handed to classify_failure so it doesn't
+    have to guess from the action name. ``None`` == nothing to add.
+
+    Only "network" so far: a navigate that never got a response (DNS, refused,
+    TLS, proxy tunnel) or that answered 4xx/5xx is a network/server failure.
+    Both used to classify as "error", the same value a tool blowing up
+    produces, so nothing filtering on severity could tell "the server is down"
+    from "the automation broke" — and `network` sat in the DESIGN §6.1
+    vocabulary with no producer at all.
+
+    Deliberately narrow: only the failure OF the network operation counts. A
+    step whose assertion failed while some unrelated ad request 404'd is an
+    assertion failure, and reading the step's network slice would mislabel it.
+    """
+    if action != "navigate" or not isinstance(result, dict):
+        return None
+    if result.get("error"):
+        return "network"
+    status = result.get("status")
+    return "network" if isinstance(status, int) and status >= 400 else None
+
+
 def classify_failure(action: str, exc: Exception | None,
-                     js_error: bool = False) -> str:
+                     js_error: bool = False, hint: str | None = None) -> str:
     """Severity for a FAILED step — single implementation for runner/recorder.
 
-    ``js_error`` wins over the action-derived value: when a step is failed
-    *because* the page threw, "the app crashed" is the finding, not "an
-    assertion did not hold". DESIGN §6.1 lists js_error in the severity
-    vocabulary and nothing produced it until this path existed.
+    The vocabulary is DESIGN §6.1: assertion | js_error | network | timeout |
+    error (the catch-all for a failed interact/wait/dialog and anything else).
+
+    Precedence, most specific first:
+      1. ``js_error`` — when a step is failed *because* the page threw, "the app
+         crashed" is the finding, not "an assertion did not hold".
+      2. ``exc`` — the step raised, so this is the automation failing, not the
+         app; a Timeout is called out separately.
+      3. ``hint`` — a cause the dispatcher established from the tool's own
+         result (see severity_hint), which beats the action-name guess below.
+      4. the action name.
     """
     if js_error:
         return "js_error"
     if exc is not None:
         return "timeout" if "Timeout" in type(exc).__name__ else "error"
+    if hint:
+        return hint
     if action.startswith("assert"):
         return "assertion"
     return "error"  # failed interact/wait/dialog/etc.
@@ -90,6 +200,93 @@ def ensure_dirs() -> Path:
     raise RuntimeError(f"No writable report directory ({last_err})")
 
 
+# ── run insights: slow steps · flaky steps ───────────────────────────────
+_SLOW_MIN_MS = 1000        # never flag a step faster than this…
+_SLOW_MEDIAN_X = 3         # …nor one that is not clearly slower than its siblings
+_SLOW_TOP = 5
+_HISTORY_WINDOW = 10       # per-step outcomes kept across runs
+_FLAKY_TOP = 10
+
+
+def compute_slow_steps(result: dict) -> list[dict]:
+    """The steps that dominated the run, worst first (empty when none stands out).
+
+    A step is "slow" when it took at least ``_SLOW_MIN_MS`` AND ``_SLOW_MEDIAN_X``×
+    the run's median step — an absolute floor alone flags every step of a run
+    against a slow server, a relative one alone flags a 30 ms step among 5 ms ones.
+    Skipped steps carry no timing and are ignored. ``hint`` is rule-based.
+    """
+    timed = [s for s in result.get("steps", [])
+             if not s.get("skipped") and isinstance(s.get("duration_ms"), (int, float))]
+    if len(timed) < 2:
+        return []
+    durations = sorted(s["duration_ms"] for s in timed)
+    mid = len(durations) // 2
+    median = durations[mid] if len(durations) % 2 else (durations[mid - 1] + durations[mid]) / 2
+    threshold = max(_SLOW_MIN_MS, _SLOW_MEDIAN_X * median)
+    total = sum(durations) or 1
+    out: list[dict] = []
+    for s in sorted(timed, key=lambda x: x["duration_ms"], reverse=True):
+        if s["duration_ms"] < threshold or len(out) >= _SLOW_TOP:
+            break
+        raw = s.get("raw") or {}
+        hint = None
+        if s.get("action") == "wait" and raw.get("ms"):
+            hint = "고정 대기(ms) — wait(selector=…)나 assert의 timeout_ms가 더 빠르고 안정적"
+        elif s.get("action") == "navigate" and raw.get("wait_until") in (None, "networkidle") \
+                and s["duration_ms"] >= 5000:
+            hint = "networkidle 대기가 길다 — 폴링/광고가 많은 페이지는 wait_until=domcontentloaded가 빠름"
+        elif s.get("retries"):
+            hint = f"재시도 {s['retries']}회 포함 — 불안정하면 원인(타이밍/셀렉터) 확인"
+        out.append({"step": s["step"], "action": s.get("action"),
+                    "duration_ms": int(s["duration_ms"]),
+                    "share": round(s["duration_ms"] / total, 3),
+                    "target": _short(s.get("selector_input") or raw.get("url") or "", 60) or None,
+                    "hint": hint})
+    return out
+
+
+# What a step IS, for history purposes: its action plus the target fields — never
+# a typed/expected VALUE (a secret must not even be hashed into a history file).
+_IDENTITY_KEYS = ("url", "kind", "type", "trigger", "pattern", "name", "device",
+                  "url_contains", "method", "body_contains")   # assert_request (masked)
+
+
+def _step_key(st: dict) -> str:
+    """History key ``"{n}:{action}:{fingerprint}"``.
+
+    Keyed by index alone, inserting a step shifted every later step onto its
+    neighbour's history — a step that always passed inherited the failures of the
+    one that used to sit at its index and was reported flaky. The fingerprint
+    makes an inserted/edited step start with a clean history instead.
+    """
+    raw = st.get("raw") or {}
+    ident = "|".join(str(x) for x in (
+        st.get("action"), st.get("selector_input"),
+        *(raw.get(k) for k in _IDENTITY_KEYS)))
+    fp = hashlib.sha1(ident.encode("utf-8")).hexdigest()[:6]
+    return f"{st['step']}:{st.get('action')}:{fp}"
+
+
+def _flaky_from_history(history: dict[str, str]) -> list[dict]:
+    """Steps whose recent outcomes both passed and failed (or passed only after a
+    retry). ``history`` maps :func:`_step_key` → outcome string, newest last:
+    ``p`` passed · ``f`` failed · ``r`` passed after retry."""
+    out: list[dict] = []
+    for key, h in history.items():
+        mixed = "p" in h.replace("r", "p") and "f" in h
+        if not (mixed or "r" in h):
+            continue
+        step, _, rest = key.partition(":")
+        action = rest.partition(":")[0]
+        flips = sum(1 for a, b in zip(h, h[1:]) if (a == "f") != (b == "f"))
+        out.append({"step": int(step) if step.isdigit() else step, "action": action,
+                    "history": h, "runs": len(h), "fails": h.count("f"),
+                    "retried": h.count("r"), "flips": flips})
+    out.sort(key=lambda x: (x["flips"], x["fails"], x["retried"]), reverse=True)
+    return out[:_FLAKY_TOP]
+
+
 def compute_regression(result: dict) -> dict:
     """SM-07: compare this run with the previous run of the same scenario.
 
@@ -98,6 +295,7 @@ def compute_regression(result: dict) -> dict:
     then records the current run as the new baseline.
     """
     name = result.get("name", "scenario")
+    result["slow_steps"] = compute_slow_steps(result)
     # Use the SAME writable dir save() resolves (home fallback), not the raw
     # CONFIG.report_dir which may be unwritable — else regression crashes the
     # whole report save. Never let regression bookkeeping break reporting.
@@ -107,6 +305,7 @@ def compute_regression(result: dict) -> dict:
     except Exception:
         result["regression"] = {"previous_run": None, "changed": []}
         result["trend"] = {"recent": [], "consecutive_failures": 0}
+        result["flaky"] = {"window": 0, "steps": []}
         return result
     path = hist_dir / f"{_SAFE.sub('_', name)}.json"
 
@@ -115,6 +314,7 @@ def compute_regression(result: dict) -> dict:
     changed = []
     prev_ts = None
     prev_runs: list[dict] = []
+    prev_hist: dict[str, str] = {}
     if path.exists():
         try:
             prev = json.loads(path.read_text(encoding="utf-8"))
@@ -130,6 +330,7 @@ def compute_regression(result: dict) -> dict:
             # let this run become the new baseline.
             overlap = any((s["step"], s.get("action")) in prev_by_key for s in cur)
             if overlap:
+                prev_hist = {k: str(v) for k, v in (prev.get("step_history") or {}).items()}
                 for s in cur:
                     was = prev_by_key.get((s["step"], s.get("action")))
                     if was is None:
@@ -145,6 +346,25 @@ def compute_regression(result: dict) -> dict:
             pass
 
     result["regression"] = {"previous_run": prev_ts, "changed": changed}
+
+    # Per-step outcome history → flaky detection. Keyed by _step_key (index +
+    # action + fingerprint of the step's target, so editing/inserting a step does
+    # not merge two different steps' pasts; same unrelated-baseline guard as the
+    # diff above: prev_hist stays empty then), only for steps present in THIS run
+    # (a removed step's past is not a flake), and skipped steps record nothing —
+    # they never ran.
+    new_hist: dict[str, str] = {}
+    for st in result.get("steps", []):
+        key = _step_key(st)
+        if st.get("skipped"):
+            if key in prev_hist:
+                new_hist[key] = prev_hist[key]
+            continue
+        outcome = ("r" if st["passed"] and st.get("retries") else
+                   "p" if st["passed"] else "f")
+        new_hist[key] = (prev_hist.get(key, "") + outcome)[-_HISTORY_WINDOW:]
+    result["flaky"] = {"window": max((len(h) for h in new_hist.values()), default=0),
+                       "steps": _flaky_from_history(new_hist)}
 
     # Trend (PM view): recent same-name runs + current, newest last, capped.
     # Kept even when the step-overlap guard skipped the diff — the pass/fail
@@ -165,7 +385,7 @@ def compute_regression(result: dict) -> dict:
     try:
         path.write_text(json.dumps(
             {"ts": result.get("meta", {}).get("started_at"), "steps": cur,
-             "runs": runs},
+             "runs": runs, "step_history": new_hist},
             ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception:
         pass
@@ -183,7 +403,7 @@ async def capture_step_screenshot(session, run_tag: str, idx: int) -> str | None
         safe = _SAFE.sub("_", run_tag)
         rel = Path("screenshots") / f"{safe}_step{idx:02d}.png"
         await session.page.screenshot(path=str(base / rel))
-        return str(rel)
+        return rel.as_posix()     # the report's link: "/" on every OS
     except Exception:
         return None
 
@@ -211,33 +431,65 @@ def _run_id_time(run_id: str) -> float | None:
     return None
 
 
+def _artifact_globs(report_dir: Path) -> list:
+    """(directory, glob) pairs holding per-run artifacts, all stamped with a run id."""
+    return [(report_dir, "report_*.*"),
+            (report_dir / "screenshots", "*.png"),
+            (report_dir / "traces", "*.zip")]
+
+
+def _collect_run_ids(report_dir: Path) -> set[str]:
+    """Every run id present on disk, from ANY artifact kind.
+
+    Deriving the id universe from report files alone made retention blind to
+    the interactive path: recorder.run_and_record captures a screenshot for
+    every failed tool call, while save_report is optional, so a run that never
+    wrote a report could not appear in the doomed set — its screenshots stayed
+    forever in the exact directory retention exists to bound.
+    """
+    ids: set[str] = set()
+    for directory, pattern in _artifact_globs(report_dir):
+        if not directory.is_dir():
+            continue
+        for p in directory.glob(pattern):
+            if (rid := _run_id_of(p.name)):
+                ids.add(rid)
+    return ids
+
+
+def prune_now() -> None:
+    """Apply retention outside a save. Best-effort: never raises.
+
+    save() prunes after writing, but an interactive flow can capture step
+    screenshots for hours and never reach save_report — so retention also has
+    to run when a flow BEGINS, or nothing bounds that directory at all.
+    """
+    try:
+        _prune(ensure_dirs())
+    except Exception:
+        pass
+
+
 def _prune(report_dir: Path) -> None:
-    """Retention: keep the newest CONFIG.report_retention runs, deleting older
-    report files AND the screenshots that share those runs' ids. Report files
-    and screenshots carry the SAME run id (see new_run_id), so a kept run keeps
-    its screenshots. Never allowed to break report saving — caller try/excepts."""
+    """Retention: keep the newest CONFIG.report_retention runs, deleting every
+    older run's artifacts — report files, screenshots and traces alike. All
+    three carry the SAME run id (see new_run_id), so a kept run keeps its
+    evidence. Never allowed to break report saving — caller try/excepts."""
     keep = CONFIG.report_retention
     if keep <= 0:
         return
-    ids = sorted({rid for p in report_dir.glob("report_*.*")
-                  if (rid := _run_id_of(p.name))}, reverse=True)
+    # Run ids come from all artifact kinds, not just report files: a run that
+    # captured screenshots but never saved a report is still a run, and its
+    # files must age out with everyone else's.
+    ids = sorted(_collect_run_ids(report_dir), reverse=True)
     if len(ids) <= keep:
         return
     doomed = set(ids[keep:])  # everything older than the newest `keep` runs
-    for p in report_dir.glob("report_*.*"):
-        if _run_id_of(p.name) in doomed:
-            p.unlink(missing_ok=True)
-    shots = report_dir / "screenshots"
-    if shots.is_dir():
-        for p in shots.glob("*.png"):
+    for directory, pattern in _artifact_globs(report_dir):
+        if not directory.is_dir():
+            continue
+        for p in directory.glob(pattern):
             # Unstamped legacy files (no id) are left alone.
-            if _run_id_of(p.name) in doomed:
-                p.unlink(missing_ok=True)
-    traces = report_dir / "traces"
-    if traces.is_dir():
-        for p in traces.glob("*.zip"):
-            # Failure traces share the run id (runner._stop_tracing) — pruned
-            # with their run like screenshots.
             if _run_id_of(p.name) in doomed:
                 p.unlink(missing_ok=True)
     # Regression baselines are keyed by scenario NAME, not by run id, so they
@@ -256,17 +508,65 @@ def _prune(report_dir: Path) -> None:
                 continue
 
 
+# What each documented `formats` value writes (DESIGN §6). Single source for
+# save(), the MCP tools and the CLI's --format choices.
+_FORMAT_SETS: dict[str, frozenset[str]] = {
+    "json": frozenset({"json"}),
+    "md": frozenset({"md"}),
+    "html": frozenset({"html"}),
+    "both": frozenset({"json", "md"}),
+    "all": frozenset({"json", "md", "html"}),
+}
+# Spellings a caller plausibly reaches for instead of the documented value —
+# the MCP path is driven by a host LLM reading the tool description, and
+# "markdown" is a likelier miss than a typo.
+_FORMAT_ALIASES = {"markdown": "md", "mkd": "md", "htm": "html", "jsn": "json"}
+
+
+def resolve_formats(formats: str) -> set[str]:
+    """Normalize a ``formats`` argument into the set of files to write.
+
+    Accepts the documented values case-insensitively, the obvious alternate
+    spellings above, and a separated list ("json,html").
+
+    Raises ValueError on anything else. That matters more than it looks: the
+    old membership tests had no else branch, so an unrecognized value wrote
+    NOTHING and still returned success — and in the MCP path save_report read
+    that as a successful save and reset the recorder, destroying the very flow
+    it had just failed to persist. Refusing loudly keeps the steps recoverable.
+    """
+    out: set[str] = set()
+    unknown: list[str] = []
+    for part in re.split(r"[,+|/\s]+", str(formats or "").strip().lower()):
+        if not part:
+            continue
+        part = _FORMAT_ALIASES.get(part, part)
+        if part in _FORMAT_SETS:
+            out |= _FORMAT_SETS[part]
+        else:
+            unknown.append(part)
+    if not out or unknown:
+        raise ValueError(
+            f"unknown report format {formats!r} — expected one of "
+            f"{sorted(_FORMAT_SETS)} (or a comma-separated combination, "
+            f"e.g. 'json,html')")
+    return out
+
+
 def save(result: dict, formats: str = "both") -> dict[str, str]:
     """Persist a scenario result; return written file paths by format."""
+    # Validate BEFORE touching the filesystem: a bad format must not create
+    # directories or leave a half-written run behind.
+    want = resolve_formats(formats)
     report_dir = ensure_dirs()
     # Reuse the run id the screenshots were stamped with, so retention keeps
     # report + screenshots together. Falls back for callers that didn't set it.
     stamp = result.get("run_id") or new_run_id()
     written: dict[str, str] = {}
 
-    want_json = formats in ("json", "both", "all")
-    want_md = formats in ("md", "both", "all")
-    want_html = formats in ("html", "all")
+    want_json = "json" in want
+    want_md = "md" in want
+    want_html = "html" in want
 
     if want_json:
         p = report_dir / f"report_{stamp}.json"
@@ -353,6 +653,10 @@ def _render_markdown(result: dict) -> str:
                 mark = "예상치 못한 " if not dl.get("expected") else ""
                 lines.append(f"  - {mark}dialog: {dl.get('type')} "
                              f"“{dl.get('message')}” → {dl.get('handled')}")
+            if st.get("evidence_dropped"):
+                more = ", ".join(f"{k} +{n}" for k, n in st["evidence_dropped"].items())
+                lines.append(f"  - _증거 일부 생략(스텝당 {_MAX_STEP_EVIDENCE}건 상한): "
+                             f"{more}_")
 
     reg = result.get("regression") or {}
     if reg.get("changed"):
@@ -374,11 +678,29 @@ def _render_markdown(result: dict) -> str:
             lines.append(f"- step {st['step']} ({st.get('action')}): "
                          f"`{dl.get('type')}` “{dl.get('message')}”")
 
+    lines += _insights_md(result)
+
     a11y = result.get("a11y_findings") or []
-    if a11y:
+    engine = result.get("a11y_engine")
+    # A heuristic audit that found nothing must still say it was the heuristic.
+    if a11y or engine == "heuristic":
         lines += ["", f"## 접근성 발견 ({len(a11y)})"]
+        if engine:
+            lines.append(f"_엔진: {engine}_" + (
+                " — ⚠ axe-core 미설치(간이 점검, 대비·ARIA 등은 미검사). "
+                "`pip install \"ui-blackbox-mcp[a11y]\"`" if engine == "heuristic" else ""))
         for f in a11y[:20]:
-            lines.append(f"- `{f.get('type')}` <{f.get('tag')}> {f.get('name') or f.get('info') or ''}")
+            lines.append(_a11y_line(f))
+    val = result.get("validation") or {}
+    if val.get("issues"):
+        lines += ["", f"## 시나리오 스키마 점검 (오류 {val.get('errors', 0)} · "
+                      f"경고 {val.get('warnings', 0)})",
+                  "_실행은 그대로 진행됐지만, 시나리오가 작성자의 의도와 다르게 동작했을 "
+                  "수 있습니다 — 오타·타입 오류·미설정 환경변수 등._"]
+        for it in val["issues"][:30]:
+            where = f"step {it.get('step')}" if it.get("step") else "scenario"
+            lines.append(f"- {'❌' if it.get('level') == 'error' else '⚠️'} {where}: "
+                         f"{it.get('message')}")
     lines += ["", "---",
               "_실패 원인·제안은 **규칙 기반 힌트**입니다 — 대화형(Claude) 실행 시 "
               "호스트 LLM이 분석으로 보강합니다._"]
@@ -511,6 +833,7 @@ border-color:var(--accent-bd);font-weight:600}
 .tab .cnt{font-size:10px;color:var(--ink4)}
 .tab[aria-selected="true"] .cnt{color:var(--accent-ink)}
 
+.tracelink{color:var(--accent,#2563eb);text-decoration:underline}
 /* generic panel (regression / a11y) */
 .panel{margin-top:20px;border:1px solid var(--rule);background:var(--surface)}
 .phead{display:flex;align-items:baseline;justify-content:space-between;gap:10px;
@@ -729,8 +1052,7 @@ def _render_html(result: dict, report_dir: Path) -> str:
     run_html = f'<span><b>run</b> {html.escape(str(result["run_id"]))}</span>' if result.get("run_id") else ""
 
     steps_html = "".join(_step_html(st, report_dir) for st in result.get("steps", []))
-    trace_html = (f'trace: {html.escape(str(result["trace"]))} '
-                 f'(playwright show-trace로 열기)<br>' if result.get("trace") else "")
+    trace_html = _trace_html(result, report_dir)
 
     steps_panel = f"""<section class="panel">
   <div class="phead"><h2>Steps</h2><span class="pnote">{total} total</span></div>
@@ -742,9 +1064,20 @@ def _render_html(result: dict, report_dir: Path) -> str:
     if reg_panel:
         n = len((result.get("regression") or {}).get("changed") or [])
         chapters.append(("ch-regression", "회귀", n, reg_panel))
+    insights_panel = _insights_html(result)
+    if insights_panel:
+        chapters.append(("ch-insights", "성능·안정성",
+                         len(result.get("slow_steps") or [])
+                         + len((result.get("flaky") or {}).get("steps") or []),
+                         insights_panel))
     a11y_panel = _a11y_html(result)
     if a11y_panel:
         chapters.append(("ch-a11y", "접근성", len(result.get("a11y_findings") or []), a11y_panel))
+    val_panel = _validation_html(result)
+    if val_panel:
+        chapters.append(("ch-schema", "스키마",
+                         len((result.get("validation") or {}).get("issues") or []),
+                         val_panel))
     # A single chapter (the common case: just Steps, nothing to switch
     # between) renders exactly as before — no sidebar, no script.
     body_html = _chapters_html(chapters) if len(chapters) > 1 else steps_panel
@@ -797,20 +1130,45 @@ def _render_html(result: dict, report_dir: Path) -> str:
 </div></body></html>"""
 
 
+# Without JS the sidebar cannot switch anything, so it hides itself and the
+# chapters simply stack — i.e. exactly the pre-sidebar layout, fully readable,
+# printable and Ctrl+F-able. The document ships every panel VISIBLE; collapsing
+# to one is what the script adds.
+_CHAPTERS_NOSCRIPT = ("<noscript><style>.sidenav{display:none}"
+                      ".layout{grid-template-columns:1fr;gap:0}</style></noscript>")
+
 _CHAPTERS_SCRIPT = """<script>
 (function(){
   var tabs = Array.prototype.slice.call(document.querySelectorAll('.tab[role="tab"]'));
+  if (!tabs.length) return;
   var panelOf = {};
   tabs.forEach(function(t){ panelOf[t.id] = document.getElementById(t.getAttribute('aria-controls')); });
-  tabs.forEach(function(t){
+  function show(t){
+    tabs.forEach(function(o){
+      var on = o === t;
+      o.setAttribute('aria-selected', on ? 'true' : 'false');
+      o.setAttribute('tabindex', on ? '0' : '-1');
+      if (panelOf[o.id]) panelOf[o.id].hidden = !on;
+    });
+  }
+  // Progressive enhancement: the served HTML has no `hidden` anywhere, so a
+  // viewer without JS reads every chapter. This first call is what collapses
+  // the stack into tabs.
+  show(tabs[0]);
+  tabs.forEach(function(t, i){
     t.addEventListener('click', function(){
-      var id = t.getAttribute('aria-controls');
-      tabs.forEach(function(o){
-        var on = o === t;
-        o.setAttribute('aria-selected', on ? 'true' : 'false');
-        panelOf[o.id].hidden = !on;
-      });
-      document.getElementById(id).scrollIntoView({block: 'start'});
+      show(t);
+      panelOf[t.id].scrollIntoView({block: 'start'});
+    });
+    // Arrow keys are part of the tab pattern this markup claims (role=tab);
+    // without them the widget is mouse-only.
+    t.addEventListener('keydown', function(e){
+      var d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+      if (!d) return;
+      e.preventDefault();
+      var next = tabs[(i + d + tabs.length) % tabs.length];
+      show(next);
+      next.focus();
     });
   });
 })();
@@ -829,6 +1187,14 @@ def _chapters_html(chapters: list[tuple[str, str, int | None, str]]) -> str:
     switching — DESIGN §6.2 rules out *external* dependencies/network, not
     inline behavior; the earlier no-JS design simply never needed a script
     until multi-chapter navigation did.
+
+    That script is an ENHANCEMENT, never a gate on content. Panels ship with
+    no ``hidden`` attribute, so a viewer that does not run scripts (print
+    preview, a corporate document viewer, a mail client) still reads every
+    chapter — the 회귀 diff, the most actionable signal in the report, was
+    otherwise sealed behind a click that could never happen. The script hides
+    the inactive panels on load; a <noscript> rule drops the then-useless
+    sidebar so the chapters simply stack, exactly as they did before tabs.
     """
     tabs, panels = [], []
     for i, (cid, label, count, body) in enumerate(chapters):
@@ -836,12 +1202,14 @@ def _chapters_html(chapters: list[tuple[str, str, int | None, str]]) -> str:
         cnt_html = f'<span class="cnt">{count}</span>' if count else ""
         tabs.append(
             f'<button class="tab" role="tab" id="tabbtn-{cid}" aria-controls="{cid}" '
-            f'aria-selected="{"true" if active else "false"}">'
+            f'aria-selected="{"true" if active else "false"}" '
+            f'tabindex="{"0" if active else "-1"}">'
             f'{html.escape(label)}{cnt_html}</button>')
         panels.append(
             f'<section id="{cid}" role="tabpanel" aria-labelledby="tabbtn-{cid}" '
-            f'tabindex="0"{"" if active else " hidden"}>{body}</section>')
+            f'tabindex="0">{body}</section>')
     return (
+        _CHAPTERS_NOSCRIPT + '\n'
         '<div class="layout">\n<nav class="sidenav" aria-label="리포트 챕터">\n'
         '  <div class="inner" role="tablist" aria-label="챕터">\n'
         '    <span class="brand">CHAPTERS</span>\n    '
@@ -903,6 +1271,12 @@ def _step_html(st: dict, report_dir: Path) -> str:
                     f'{html.escape(str(dl.get("type")))} '
                     f'“{html.escape(_short(dl.get("message"), 120))}” → '
                     f'{html.escape(str(dl.get("handled")))}</div>')
+
+    if st.get("evidence_dropped"):
+        more = ", ".join(f"{html.escape(k)} +{n}"
+                         for k, n in st["evidence_dropped"].items())
+        evidence += (f'<div class="evline"><span class="evk">생략</span>'
+                    f'스텝당 {_MAX_STEP_EVIDENCE}건 상한 — {more}</div>')
 
     tag_chip = (f'<span class="tagchip">{html.escape(str(st["tag"]))}</span>'
                if st.get("tag") else "")
@@ -970,18 +1344,133 @@ def _regression_html(result: dict) -> str:
            f'<div class="pbody">{"".join(rows)}</div></section>')
 
 
+def _insights_md(result: dict) -> list[str]:
+    """Slow steps, flaky steps and the failure trace, as Markdown lines."""
+    lines: list[str] = []
+    slow = result.get("slow_steps") or []
+    if slow:
+        lines += ["", f"## 느린 스텝 ({len(slow)})"]
+        for x in slow:
+            tgt = f" `{x['target']}`" if x.get("target") else ""
+            hint = f" — {x['hint']}" if x.get("hint") else ""
+            lines.append(f"- step {x['step']} ({x['action']}){tgt}: **{x['duration_ms']} ms** "
+                         f"(전체의 {round(x['share'] * 100)}%){hint}")
+    flaky = (result.get("flaky") or {}).get("steps") or []
+    if flaky:
+        lines += ["", f"## 불안정(flaky) 스텝 ({len(flaky)})",
+                  "_최근 실행의 스텝별 결과(p=통과 · f=실패 · r=재시도 후 통과, 오른쪽이 최신)._"]
+        for x in flaky:
+            lines.append(f"- step {x['step']} ({x['action']}): `{x['history']}` — "
+                         f"{x['runs']}회 중 실패 {x['fails']}회"
+                         + (f", 재시도 통과 {x['retried']}회" if x["retried"] else ""))
+    if result.get("trace"):
+        lines += ["", f"**Trace**: `{result['trace']}` — `playwright show-trace "
+                      f"\"{result['trace']}\"` 로 열기"]
+    return lines
+
+
+def _a11y_line(f: dict) -> str:
+    """One finding as a Markdown bullet (axe findings carry impact/target/nodes;
+    heuristic ones only type/tag/name — both render)."""
+    impact = f"**{f['impact']}** " if f.get("impact") else ""
+    where = f" — `{f['target']}`" if f.get("target") else ""
+    more = f" ×{f['nodes']}" if (f.get("nodes") or 0) > 1 else ""
+    page = f" ({f['page_url']})" if f.get("page_url") and f.get("source") == "axe" else ""
+    return (f"- {impact}`{f.get('type')}` <{f.get('tag')}> "
+            f"{f.get('name') or f.get('info') or ''}{where}{more}{page}")
+
+
+def _trace_html(result: dict, report_dir: Path) -> str:
+    """The failure trace as a link (relative, so the report folder stays portable)
+    plus the command that opens it. Only a zip under the report dir is linked — the
+    trace field is data, not a license to link arbitrary local files."""
+    trace = result.get("trace")
+    if not trace:
+        return ""
+    try:
+        rel = Path(trace).resolve().relative_to(report_dir.resolve()).as_posix()
+    except Exception:
+        rel = None
+    cmd = html.escape(f'playwright show-trace "{rel or trace}"')
+    link = (f'<a class="tracelink" href="{html.escape(rel, quote=True)}" download>'
+            f'trace.zip 다운로드</a> · ' if rel else f'{html.escape(str(trace))} · ')
+    return f'<b>Trace</b> {link}<code>{cmd}</code><br>'
+
+
+def _insights_html(result: dict) -> str:
+    slow = result.get("slow_steps") or []
+    flaky = (result.get("flaky") or {}).get("steps") or []
+    if not slow and not flaky:
+        return ""
+    parts = []
+    if slow:
+        rows = "".join(
+            f'<div class="a11yrow"><code>{x["duration_ms"]} ms</code>'
+            f'<span class="a11ytag">step {x["step"]} · {html.escape(str(x["action"]))}'
+            f' · {round(x["share"] * 100)}%</span>'
+            f'<span class="a11yname">{html.escape(str(x.get("target") or ""))}'
+            f'{" — " + html.escape(str(x["hint"])) if x.get("hint") else ""}</span></div>'
+            for x in slow)
+        parts.append(f'<section class="panel"><div class="phead"><h2>느린 스텝</h2>'
+                     f'<span class="pnote">{len(slow)}건</span></div>'
+                     f'<div class="pbody">{rows}</div></section>')
+    if flaky:
+        rows = "".join(
+            f'<div class="a11yrow"><code>{html.escape(x["history"])}</code>'
+            f'<span class="a11ytag">step {html.escape(str(x["step"]))} · '
+            f'{html.escape(str(x["action"]))}</span>'
+            f'<span class="a11yname">{x["runs"]}회 중 실패 {x["fails"]}회'
+            f'{", 재시도 통과 " + str(x["retried"]) + "회" if x["retried"] else ""}</span></div>'
+            for x in flaky)
+        parts.append(f'<section class="panel"><div class="phead"><h2>불안정(flaky) 스텝</h2>'
+                     f'<span class="pnote">p 통과 · f 실패 · r 재시도 후 통과 (최신이 오른쪽)</span>'
+                     f'</div><div class="pbody">{rows}</div></section>')
+    return "".join(parts)
+
+
 def _a11y_html(result: dict) -> str:
     a11y = result.get("a11y_findings") or []
-    if not a11y:
+    engine = result.get("a11y_engine")
+    if not a11y and engine != "heuristic":
         return ""
-    items = "".join(
-        f'<div class="a11yrow"><code>{html.escape(str(f.get("type")))}</code>'
-        f'<span class="a11ytag">&lt;{html.escape(str(f.get("tag")))}&gt;</span>'
-        f'<span class="a11yname">{html.escape(str(f.get("name") or f.get("info") or ""))}'
-        f'</span></div>' for f in a11y[:30])
+
+    def row(f: dict) -> str:
+        impact = (f'<span class="a11ytag">[{html.escape(str(f["impact"]))}]</span>'
+                  if f.get("impact") else "")
+        target = (f' <span class="a11ytag">{html.escape(str(f["target"]))}'
+                  f'{" ×" + str(f["nodes"]) if (f.get("nodes") or 0) > 1 else ""}</span>'
+                  if f.get("target") else "")
+        return (f'<div class="a11yrow">{impact}<code>{html.escape(str(f.get("type")))}</code>'
+                f'<span class="a11ytag">&lt;{html.escape(str(f.get("tag")))}&gt;</span>'
+                f'<span class="a11yname">{html.escape(str(f.get("name") or f.get("info") or ""))}'
+                f'{target}</span></div>')
+
+    note = f" · {html.escape(str(engine))}" if engine else ""
+    if engine == "heuristic":
+        note += " (axe-core 미설치 — 간이 점검)"
+    items = "".join(row(f) for f in a11y[:30]) or (
+        '<div class="a11yrow">간이 점검에서는 발견 없음 — 대비·ARIA 등은 검사하지 않았습니다.</div>')
     return (f'<section class="panel"><div class="phead"><h2>접근성 발견</h2>'
-           f'<span class="pnote">{len(a11y)}건</span></div>'
+           f'<span class="pnote">{len(a11y)}건{note}</span></div>'
            f'<div class="pbody">{items}</div></section>')
+
+
+def _validation_html(result: dict) -> str:
+    """Scenario schema issues (typos, wrong types, unset ${VAR}). Reuses the
+    a11y row styling — same "finding list" shape, so no new CSS."""
+    val = result.get("validation") or {}
+    issues = val.get("issues") or []
+    if not issues:
+        return ""
+    rows = "".join(
+        f'<div class="a11yrow"><code>{html.escape(str(i.get("level")))}</code>'
+        f'<span class="a11ytag">step {html.escape(str(i.get("step") or "-"))}</span>'
+        f'<span class="a11yname">{html.escape(str(i.get("message")))}</span></div>'
+        for i in issues[:30])
+    return (f'<section class="panel"><div class="phead"><h2>시나리오 스키마 점검</h2>'
+            f'<span class="pnote">오류 {int(val.get("errors", 0))} · '
+            f'경고 {int(val.get("warnings", 0))}</span></div>'
+            f'<div class="pbody">{rows}</div></section>')
 
 
 def _b64(path: Path, base: Path) -> str | None:

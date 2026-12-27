@@ -31,6 +31,24 @@ def _as_int(value: str | None, default: int) -> int:
         return default
 
 
+def _as_list(value: str | None) -> tuple[str, ...]:
+    """Comma-separated env value → tuple of non-empty stripped items."""
+    if not value:
+        return ()
+    return tuple(p.strip() for p in value.split(",") if p.strip())
+
+
+_DEFAULT_A11Y_TAGS = ("wcag2a", "wcag2aa", "wcag21a", "wcag21aa")
+
+
+def _as_tags(value: str | None) -> tuple[str, ...]:
+    """``A11Y_TAGS="wcag2a,wcag2aa,best-practice"`` → tuple (blank → default)."""
+    if not value:
+        return _DEFAULT_A11Y_TAGS
+    tags = tuple(t.strip() for t in value.split(",") if t.strip())
+    return tags or _DEFAULT_A11Y_TAGS
+
+
 # Well-known location of a pre-provisioned browser in some managed/CI
 # environments (e.g. Claude Code web). Used when the matching Playwright build
 # cannot be downloaded (network policy) — we launch this binary via
@@ -91,7 +109,10 @@ class Config:
     report_dir: Path
     scenario_dir: Path
     # Per-step selector resolution budget (ms); the whole fallback chain must
-    # finish within the MCP 30s tool timeout. Raise for slow real sites.
+    # finish well inside ONE tool call. Anthropic documents 240 s per call on
+    # claude.ai/Desktop (remote-connector docs; a local stdio server's limit is
+    # not documented) and run_scenario has no total budget, so slow steps add up.
+    # Raise for slow real sites. (DESIGN §13)
     selector_timeout_ms: int
     # Default navigation wait condition.
     default_wait_until: str
@@ -127,6 +148,21 @@ class Config:
     install_timeout_s: int
     # Where expect_download saves files.
     download_dir: Path
+    # ── accessibility audit (testing/a11y.py) ────────────────────
+    # New fields carry defaults so existing Config(...) constructions keep working.
+    # Audit every page the flow lands on (URL change), not only the final one.
+    a11y_each_page: bool = False
+    # axe-core rule tags to run. WCAG 2.0/2.1 A+AA by default: 'best-practice'
+    # adds many opinionated rules (landmarks, heading order) that bury real defects.
+    a11y_tags: tuple[str, ...] = ("wcag2a", "wcag2aa", "wcag21a", "wcag21aa")
+    # Path to an axe.min.js (사내망: vendored copy). Unset → the one shipped by the
+    # optional `ui-blackbox-mcp[a11y]` extra.
+    axe_js: str | None = None
+    # ── guardrails (guard.py) — all opt-in; defaults keep today's behaviour ───
+    allowed_hosts: tuple[str, ...] = ()
+    allow_file_urls: bool = True
+    upload_roots: tuple[str, ...] = ()
+    env_prefixes: tuple[str, ...] = ()
 
     @staticmethod
     def from_env() -> "Config":
@@ -157,6 +193,13 @@ class Config:
             viewport=_as_viewport(os.getenv("VIEWPORT")),
             install_timeout_s=_as_int(os.getenv("BROWSER_INSTALL_TIMEOUT_S"), 300),
             download_dir=_resolve_dir(os.getenv("DOWNLOAD_DIR"), "downloads"),
+            a11y_each_page=_as_bool(os.getenv("A11Y_EACH_PAGE"), False),
+            a11y_tags=_as_tags(os.getenv("A11Y_TAGS")),
+            axe_js=(os.getenv("AXE_JS") or None),
+            allowed_hosts=_as_list(os.getenv("ALLOWED_HOSTS")),
+            allow_file_urls=_as_bool(os.getenv("ALLOW_FILE_URLS"), True),
+            upload_roots=_as_list(os.getenv("UPLOAD_ROOT")),
+            env_prefixes=_as_list(os.getenv("SCENARIO_ENV_PREFIXES")),
         )
 
     # ── derived launch/context options ───────────────────────────
