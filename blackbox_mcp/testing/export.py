@@ -96,6 +96,20 @@ _NAME_HINTS = (
 )
 _WORDS = re.compile(r"[^a-z0-9]+")
 
+# Step fields that can spell a credential out: tool → ((field, is it a URL), …)
+_CARRIERS = {
+    "navigate": (("url", True),),
+    "expect_popup": (("expect_url", True),),
+    "assert_": (("expected", True),),                  # URL assertions only
+    "assert_request": (("url_contains", True), ("body_contains", False)),
+}
+_USERINFO = re.compile(r"(://[^/?#@:]*:)([^/?#]+)(?=@)")      # user:PASSWORD@host
+_URL_PARTS = re.compile(r"([?#&;])")
+# Names that merely CONTAIN a credential word ("?author=kim" has "auth"). A
+# placeholder changes what a replay needs, so these are saved as written; the
+# names that can hold a real key or session id (key, sid, session) are not.
+_PLAIN_NAMES = re.compile(r"author(?!i[sz])|tokeni[sz]")
+
 _SALT = os.urandom(8)
 _NAMES: dict[str, str] = {}          # salted digest of a literal → placeholder name
 _COUNTS: dict[str, int] = {}
@@ -129,20 +143,38 @@ def _placeholder_for(literal: str, selector: str) -> str:
     return "${" + name + "}"
 
 
-def _with_placeholders(fragment: str) -> str:
-    """A url/body filter with its credential values turned into ${VAR}s."""
+def _with_placeholders(text: str, *, is_url: bool) -> str:
+    """A URL or request filter with its credential values turned into ${VAR}s."""
+    def plain(name):
+        return _PLAIN_NAMES.search(name.lower()) is not None
+
     def swap(m):
         quote, name, sep, val = m.groups()
         q = val[0] if val[:1] in ('"', "'") else ""
         literal = val[len(q):len(val) - len(q)]
-        if not (literal and secrets.is_sensitive_name(name)) or _VAR.search(literal):
+        if (plain(name) or not secrets.is_sensitive_name(name) or not literal
+                or literal[0] in "{[" or _VAR.search(literal)):    # {[ : see below
             return m.group(0)
         return f"{quote}{name}{quote}{sep}{q}{_placeholder_for(literal, name)}{q}"
 
-    head, mark, query = fragment.partition("?")     # "http:" would swallow the query
-    out = secrets.KV_PAIR.sub(swap, head) + mark + secrets.KV_PAIR.sub(swap, query)
-    if secrets.has_literal_credential(out):         # a shape the pairs do not cover
-        return _placeholder_for(fragment, "request_filter")
+    def userinfo(m):
+        pw = m.group(2)
+        return m.group(1) + (pw if _VAR.search(pw) else _placeholder_for(pw, "password"))
+
+    def renamed(m):
+        quote, name, sep, val = m.groups()
+        return f"{quote}x{quote}{sep}{val}" if plain(name) else m.group(0)
+
+    def each_pair(fn, s):
+        # A URL is split first: "http:" would otherwise swallow all that follows.
+        return "".join(secrets.KV_PAIR.sub(fn, part)
+                       for part in (_URL_PARTS.split(s) if is_url else [s]))
+
+    out = each_pair(swap, _USERINFO.sub(userinfo, text, count=1) if is_url else text)
+    # Still a credential once those names are set aside? Then it has a
+    # shape the pairs do not cover (an object, an XML element): hide all of it.
+    if secrets.has_literal_credential(each_pair(renamed, out)):
+        return _placeholder_for(text, "secret")
     return out
 
 
@@ -180,17 +212,21 @@ def build_step(tool_name: str, bound: dict[str, Any], *,
         if literal and not _VAR.search(literal):
             step["expected"] = name + sep + _placeholder_for(literal, str(step.get("target", "")))
 
-    if tool_name == "assert_request":
-        for key in ("url_contains", "body_contains"):
-            if isinstance(step.get(key), str) and secrets.has_literal_credential(step[key]):
-                step[key] = _with_placeholders(step[key])
-
     # Values the run already resolved from ${VAR} (URLs/tokens that leaked into a
     # literal) go back to their placeholder. Nothing else is rewritten: the step
     # is replayed, so a typed payload must stay exactly what was typed.
     for key, v in list(step.items()):
         if isinstance(v, str):
             step[key] = secrets.unresolve(v)
+
+    # A credential written into a URL or a request filter. Done last, so a value
+    # that came from ${VAR} has already got its own name back.
+    url_expected = str(step.get("kind", "")).startswith("url_")
+    for field, is_url in _CARRIERS.get(tool_name, ()):
+        value = step.get(field)
+        if (isinstance(value, str) and (field != "expected" or url_expected)
+                and secrets.has_literal_credential(value)):
+            step[field] = _with_placeholders(value, is_url=is_url)
     return step, None
 
 

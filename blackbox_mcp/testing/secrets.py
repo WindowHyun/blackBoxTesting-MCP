@@ -222,7 +222,7 @@ def scrub_record(record: dict) -> dict:
     record["page_url"] = url_field(record.get("page_url"))
     if (record.get("raw") or {}).get("kind") in _URL_KINDS:
         record["actual"] = url_field(record["actual"])
-        record["expected"] = url_field(record["expected"])
+        record["expected"] = redact_fragment(url_field(record["expected"]))  # may be a piece
     for entry in record.get("console_errors") or []:
         entry["text"] = scrub(entry.get("text"))
         entry["location"] = redact_location(entry.get("location"))
@@ -274,6 +274,8 @@ def mask_step(step: dict, *, sensitive_value: bool = False) -> dict:
     for key in ("url_contains", "body_contains"):    # assert_request's filters
         if key in out:
             out[key] = redact_fragment(out[key])
+    if out.get("kind") in _URL_KINDS and out.get("expected"):
+        out["expected"] = redact_fragment(out["expected"])
     if out.get("expected") and secret_expectation(out, sensitive_value):
         out["expected"] = mask_value(str(out["expected"]))
     return out
@@ -453,7 +455,8 @@ def redact_url(url: str) -> str:
 # (`"password":"x"` still visible), and `password=x` lines are all masked.
 _KV = re.compile(
     r"""(["']?)([A-Za-z0-9_.\-]{1,64})\1(\s*[:=]\s*)"""
-    r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;&)}\]"']+)""")
+    r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'"""
+    r"""|(?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|[^\s,;&)}\]"'])+)""")    # ${VAR} stays whole
 _MULTIPART = re.compile(
     r"""(Content-Disposition:[^\r\n]*?\bname="([^"]*)"[^\r\n]*\r?\n"""
     r"""(?:[^\r\n]+\r?\n)*\r?\n)(.*?)(?=\r?\n--)""", re.IGNORECASE | re.DOTALL)
@@ -488,7 +491,9 @@ def has_literal_credential(text: str) -> bool:
     try:
         doc = json.loads(bare)
     except (ValueError, TypeError):
-        return _redact_text(redact_url(bare)) != bare
+        # Count the masks, don't compare strings: the URL parser also normalises
+        # ("/search?" comes back as "/search"), which hides nothing.
+        return _redact_text(redact_url(bare)).count(_MASK) > bare.count(_MASK)
     return _redact_json(doc) != doc
 
 

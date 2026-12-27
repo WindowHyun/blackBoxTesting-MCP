@@ -325,12 +325,111 @@ def test_a_password_in_a_request_filter_is_masked_and_exported_as_a_placeholder(
     ("body_contains", '"password":"${PASSWORD}"'),
     ("body_contains", "password="),
     ("url_contains", "/api/orders?page=2"),
+    # A URL parser normalises these; that alone must not read as a credential.
+    ("url_contains", "/search?"),
+    ("url_contains", "/app#"),
+    ("url_contains", "HTTP://h/api"),
+    ("url_contains", "?"),
 ])
 def test_ordinary_request_filters_are_written_as_given(key, fragment):
     call = {"url_contains": "/login", key: fragment}
     assert secrets.mask_step(call)[key] == fragment
     step, _ = export.build_step("assert_request", call)
     assert step[key] == fragment
+
+
+def test_a_placeholder_already_in_a_filter_survives_next_to_a_literal():
+    export.reset()
+    step, _ = export.build_step("assert_request", {
+        "url_contains": "/login", "body_contains": "user=a&password=${PW}&token=Expected-Literal-7"})
+    assert step["body_contains"] == "user=a&password=${PW}&token=${TOKEN}"
+
+
+# A credential can sit in the address itself, and the saved scenario keeps it.
+_URLS = [
+    ("http://h/login?password=Expected-Literal-7", "http://h/login?password=${PASSWORD}"),
+    ("http://admin:Expected-Literal-7@h/x?page=2", "http://admin:${PASSWORD}@h/x?page=2"),
+    ("http://h/#access_token=Expected-Literal-7", "http://h/#access_token=${TOKEN}"),
+    ("http://h/#/reset?token=Expected-Literal-7&lang=ko", "http://h/#/reset?token=${TOKEN}&lang=ko"),
+]
+
+
+@pytest.mark.parametrize("url, saved", _URLS)
+def test_a_credential_in_a_url_is_saved_as_a_placeholder(url, saved):
+    for tool, args, field in (
+            ("navigate", {"url": url}, "url"),
+            ("expect_popup", {"trigger": "#open", "expect_url": url}, "expect_url"),
+            ("assert_", {"kind": "url_is", "target": "", "expected": url}, "expected")):
+        export.reset()
+        step, _ = export.build_step(tool, args)
+        assert step[field] == saved, tool
+
+
+@pytest.mark.parametrize("url", [
+    "http://h/search?q=busan&page=2", "http://user@h/", "http://h/a?", "HTTP://h/a#",
+    "file:///tmp/a.html", "${BASE_URL}/login?password=${PASSWORD}",
+])
+def test_ordinary_urls_are_saved_as_given(url):
+    export.reset()
+    assert export.build_step("navigate", {"url": url})[0]["url"] == url
+
+
+# A url_contains expectation is a PIECE of an address, which URL redaction
+# alone does not recognise.
+@pytest.mark.parametrize("expected, shown", [
+    ("token=Expected-Literal-7", "token=***"),
+    ("password=Expected-Literal-7&next=1", "password=***&next=1"),
+    ("http://h/?token=Expected-Literal-7", "http://h/?token=***"),
+    ("page=2", "page=2"),
+])
+def test_a_url_fragment_expectation_is_masked_in_the_report(expected, shown):
+    raw = secrets.mask_step({"kind": "url_contains", "target": "", "expected": expected})
+    record = secrets.scrub_record({"raw": raw, "expected": expected, "actual": "http://h/"})
+    assert raw["expected"] == shown and record["expected"] == shown
+
+
+def test_a_resolved_secret_in_a_url_keeps_its_own_variable(monkeypatch):
+    monkeypatch.setenv("API_TOKEN", "Resolved-Literal-8")
+    secrets.resolve("${API_TOKEN}")
+    step, _ = export.build_step("navigate", {"url": "http://h/?token=Resolved-Literal-8"})
+    assert step["url"] == "http://h/?token=${API_TOKEN}"
+
+
+# Reports mask these out of caution ("author" contains "auth"); a saved scenario
+# must not, or the replay starts demanding a variable for ordinary data.
+@pytest.mark.parametrize("tool, field, value", [
+    ("navigate", "url", "http://h/s?author=kim"),
+    ("navigate", "url", "http://h/s?authority=x&tokenizer=bpe"),
+    ("assert_request", "body_contains", '"author":"kim"'),
+    ("assert_request", "url_contains", "author=kim"),
+])
+def test_names_that_only_contain_a_credential_word_are_saved_as_given(tool, field, value):
+    export.reset()
+    assert export.build_step(tool, {"url_contains": "/s", field: value})[0][field] == value
+
+
+@pytest.mark.parametrize("name", ["key", "sid", "session", "authorization"])
+def test_names_that_can_hold_a_key_or_session_id_are_placeholders(name):
+    export.reset()
+    step, _ = export.build_step("navigate", {"url": f"http://h/s?{name}=Expected-Literal-7"})
+    assert "Expected-Literal-7" not in step["url"] and f"?{name}=${{" in step["url"]
+
+
+def test_an_everyday_name_does_not_shield_the_password_beside_it():
+    export.reset()
+    step, _ = export.build_step("navigate", {"url": "http://h/s?author=kim&password=Expected-Literal-7"})
+    assert step["url"] == "http://h/s?author=kim&password=${PASSWORD}"
+
+
+@pytest.mark.parametrize("body", [
+    '{"password":{"value":"Expected-Literal-7"}}',
+    '{"credentials":["Expected-Literal-7"]}',
+    "<password>Expected-Literal-7</password>",
+])
+def test_a_shape_that_cannot_be_rewritten_becomes_one_placeholder(body):
+    export.reset()
+    step, _ = export.build_step("assert_request", {"url_contains": "/login", "body_contains": body})
+    assert step["body_contains"] == "${SECRET}"
 
 
 def test_the_exported_placeholder_is_the_one_the_typed_password_got():
