@@ -78,7 +78,7 @@ def is_sensitive_name(name: str) -> bool:
 _ACCIDENTS = re.compile(r"author(?!i[sz])|tokeni[sz]")
 
 
-def names_a_credential(name: str) -> bool:
+def names_a_credential(name: str | None) -> bool:
     """:func:`is_sensitive_name` for where a false positive costs something (a
     replayed URL or step): only the accidental letters are set aside, so
     "author" does not count and "author_token" still does."""

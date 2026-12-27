@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from ..browser import get_session
 from ..testing import casegen
+from ..testing.secrets import mask_value, names_a_credential
 from ._dom import TEXT_OF_JS
 from ._registry import tool
 from .generate import _suggest_selector
@@ -140,6 +141,11 @@ _ANALYZE_JS = """
 
 def _decorate_field(f: dict) -> dict:
     """Attach the D2 selector suggestion (same logic generate_scenario uses)."""
+    # An option's value is not on screen, and behind a credential name it can be
+    # the credential itself. Its text stays: the screen shows that.
+    if names_a_credential(f.get("name")) or names_a_credential(f.get("id")):
+        for option in f.get("options") or []:
+            option["value"] = mask_value(option["value"])
     name = f.get("label") or f.get("placeholder") or f.get("name") or ""
     f["suggested_selector"] = _suggest_selector({
         "tag": f.get("tag"), "type": f.get("type") or None, "role": None,

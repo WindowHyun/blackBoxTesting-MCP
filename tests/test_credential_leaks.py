@@ -229,6 +229,20 @@ async def test_page_readers_leave_textarea_content_out(session, tmp_path):
     assert "API key" in json.dumps(analysis, ensure_ascii=False)     # the label survives
 
 
+@pytest.mark.parametrize("name, hidden", [("api_key", True), ("author", False)])
+async def test_analyze_keeps_back_option_values_of_a_credential_select(session, name, hidden):
+    """An option's value is not on screen, so only analyze_page would hand it over."""
+    await session.page.set_content(
+        f"<form><select name={name}><option value=''>Choose</option>"
+        "<option value='opt-value-9931'>Production</option></select></form>")
+    analysis = await analyze_page()
+    options = analysis["forms"][0]["fields"][0]["options"]
+    assert [o["text"] for o in options] == ["Choose", "Production"]
+    assert options[0]["value"] == ""                      # "nothing chosen" stays visible
+    assert options[1]["value"] == ("***" if hidden else "opt-value-9931")
+    assert ("opt-value-9931" in json.dumps(analysis)) is (not hidden)
+
+
 @pytest.mark.parametrize("markup", [
     f"<input id=f name=password value='{SECRET}'>",       # "show password" turned on
     f"<textarea id=f name=api_key>{SECRET}</textarea>",
