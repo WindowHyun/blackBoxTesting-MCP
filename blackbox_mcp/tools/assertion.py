@@ -21,7 +21,7 @@ from ..browser import get_session
 from ..browser.locator import resolve, resolve_count_population
 from ..testing.secrets import is_sensitive_name, mask_value
 from ._registry import tool
-from .interact import _is_credential_field
+from .interact import _is_credential_field, _named_like_credential
 
 _PAGE_KINDS = {"text_visible", "element_visible", "url_is", "url_contains", "count"}
 # Kinds that inspect ONE resolved element's state.
@@ -30,18 +30,6 @@ _ELEMENT_KINDS = {"text_equals", "value_is", "enabled", "disabled", "checked",
 _KINDS = _PAGE_KINDS | _ELEMENT_KINDS
 
 
-async def _named_like_credential(loc) -> bool:
-    """The element's own name/id says credential, whatever the target looked
-    like: a password box after "show password", a textarea called api_key."""
-    try:
-        if await loc.count() == 0:
-            return False
-        for attr in ("name", "id"):
-            if is_sensitive_name(await loc.first.get_attribute(attr, timeout=_PROBE_MS) or ""):
-                return True
-    except Exception:
-        return False
-    return False
 # Kinds that cannot be evaluated without an `expected` value.
 NEEDS_EXPECTED = {"count", "text_equals", "value_is", "attribute"}
 

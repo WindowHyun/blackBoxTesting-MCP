@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
+import subprocess
+import sys
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -181,3 +184,17 @@ def test_parallel_run_writes_one_merged_junit(tmp_path, monkeypatch, capsys):
     assert sorted(s.get("name") for s in suites) == ["p_bad", "p_ok"]
     by = {s.get("name"): s for s in suites}
     assert by["p_ok"].get("failures") == "0" and by["p_bad"].get("failures") == "1"
+
+
+def test_output_survives_a_console_that_cannot_encode_it(tmp_path):
+    """Redirected output on Windows uses the code page (cp1252), which has no
+    Korean: a scenario name must not crash the command that prints it."""
+    (tmp_path / "로그인.json").write_text(
+        json.dumps({"name": "로그인", "steps": [NAV]}), encoding="utf-8")
+    env = {**os.environ, "SCENARIO_DIR": str(tmp_path), "PYTHONIOENCODING": "cp1252"}
+
+    proc = subprocess.run([sys.executable, "-m", "blackbox_mcp.cli", "list"],
+                          env=env, capture_output=True, timeout=60)
+
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
+    assert b"(1 steps)" in proc.stdout

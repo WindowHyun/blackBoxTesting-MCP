@@ -211,3 +211,17 @@ def test_report_warns_when_only_the_heuristic_ran(report_dir):
     md = report._render_markdown(_result(f, "heuristic"))
     assert "axe-core 미설치" in md
     assert "axe-core 미설치" in report._render_html(_result(f, "heuristic"), report_dir)
+
+
+def test_a_heuristic_audit_with_no_findings_still_says_it_was_heuristic(report_dir):
+    """Silence reads as a clean full audit; only three checks ran."""
+    result = _result([], "heuristic")
+    assert "axe-core 미설치" in report._render_markdown(result)
+    assert "axe-core 미설치" in report._render_html(result, report_dir)
+
+
+@pytest.mark.parametrize("engine", ["axe-core 4.14.1", ""])
+def test_no_findings_from_axe_or_no_audit_adds_no_section(report_dir, engine):
+    result = _result([], engine)
+    assert "접근성 발견" not in report._render_markdown(result)
+    assert "접근성 발견" not in report._render_html(result, report_dir)

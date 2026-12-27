@@ -618,7 +618,17 @@ def _add_filters(p) -> None:
                    help="only scenarios having a step with this priority (repeatable = any)")
 
 
+def _tolerant_stdout() -> None:
+    """A redirected Windows console encodes with the locale code page (cp1252,
+    cp949), which cannot hold "▶", "✓" or — on cp1252 — Korean: substitute what
+    it cannot print instead of dying mid-run."""
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure is not None:
+        reconfigure(errors="replace")
+
+
 def main(argv: list[str] | None = None) -> int:
+    _tolerant_stdout()
     parser = argparse.ArgumentParser(
         prog="ui-blackbox",
         description="Run ui-blackbox scenarios from the command line (CI-friendly).")

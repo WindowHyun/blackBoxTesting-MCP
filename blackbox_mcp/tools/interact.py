@@ -7,7 +7,8 @@ from ..browser import get_session
 from ..browser.locator import resolve
 from .. import guard
 from ..config import CONFIG
-from ..testing.secrets import is_sensitive_name, mask_value, resolve as resolve_env, scrub
+from ..testing.secrets import (is_sensitive_name, mask_value, names_a_credential,
+                               resolve as resolve_env, scrub)
 from ._registry import tool
 
 # Actions needing no value.
@@ -68,6 +69,21 @@ async def _is_credential_field(locator) -> bool:
         return False
 
 
+async def _named_like_credential(locator) -> bool:
+    """The element's own name/id says credential, whatever the selector looked
+    like: "css=#k" on <input name="api_key">, a password box after "show password"."""
+    try:
+        if await locator.count() == 0:
+            return False
+        probe = min(CONFIG.selector_timeout_ms, 1000)
+        for attr in ("name", "id"):
+            if names_a_credential(await locator.first.get_attribute(attr, timeout=probe) or ""):
+                return True
+    except Exception:
+        return False
+    return False
+
+
 def _error_text(exc: Exception, value: str | None, sensitive: bool) -> str:
     """An exception as it may be shown: Playwright quotes the page's elements in
     it, and a failed fill also quotes the text being typed (`fill("…")`, copied
@@ -126,7 +142,8 @@ async def interact(action: str, selector: str, value: str | None = None) -> dict
     # for the actions that actually WRITE a credential into a field.
     sensitive = is_sensitive_name(selector) or is_sensitive_name(action)
     if not sensitive and action in ("type", "type_keys"):
-        sensitive = await _is_credential_field(locator)
+        sensitive = (await _is_credential_field(locator)
+                     or await _named_like_credential(locator))
     value_shown = _display_value(selector, action, value_resolved,
                                  sensitive=sensitive)
 

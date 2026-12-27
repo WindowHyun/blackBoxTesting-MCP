@@ -248,7 +248,8 @@ def compute_slow_steps(result: dict) -> list[dict]:
 
 # What a step IS, for history purposes: its action plus the target fields — never
 # a typed/expected VALUE (a secret must not even be hashed into a history file).
-_IDENTITY_KEYS = ("url", "kind", "type", "trigger", "pattern", "name", "device")
+_IDENTITY_KEYS = ("url", "kind", "type", "trigger", "pattern", "name", "device",
+                  "url_contains", "method", "body_contains")   # assert_request (masked)
 
 
 def _step_key(st: dict) -> str:
@@ -402,7 +403,7 @@ async def capture_step_screenshot(session, run_tag: str, idx: int) -> str | None
         safe = _SAFE.sub("_", run_tag)
         rel = Path("screenshots") / f"{safe}_step{idx:02d}.png"
         await session.page.screenshot(path=str(base / rel))
-        return str(rel)
+        return rel.as_posix()     # the report's link: "/" on every OS
     except Exception:
         return None
 
@@ -680,8 +681,9 @@ def _render_markdown(result: dict) -> str:
     lines += _insights_md(result)
 
     a11y = result.get("a11y_findings") or []
-    if a11y:
-        engine = result.get("a11y_engine")
+    engine = result.get("a11y_engine")
+    # A heuristic audit that found nothing must still say it was the heuristic.
+    if a11y or engine == "heuristic":
         lines += ["", f"## 접근성 발견 ({len(a11y)})"]
         if engine:
             lines.append(f"_엔진: {engine}_" + (
@@ -1428,7 +1430,8 @@ def _insights_html(result: dict) -> str:
 
 def _a11y_html(result: dict) -> str:
     a11y = result.get("a11y_findings") or []
-    if not a11y:
+    engine = result.get("a11y_engine")
+    if not a11y and engine != "heuristic":
         return ""
 
     def row(f: dict) -> str:
@@ -1442,11 +1445,11 @@ def _a11y_html(result: dict) -> str:
                 f'<span class="a11yname">{html.escape(str(f.get("name") or f.get("info") or ""))}'
                 f'{target}</span></div>')
 
-    engine = result.get("a11y_engine")
     note = f" · {html.escape(str(engine))}" if engine else ""
     if engine == "heuristic":
         note += " (axe-core 미설치 — 간이 점검)"
-    items = "".join(row(f) for f in a11y[:30])
+    items = "".join(row(f) for f in a11y[:30]) or (
+        '<div class="a11yrow">간이 점검에서는 발견 없음 — 대비·ARIA 등은 검사하지 않았습니다.</div>')
     return (f'<section class="panel"><div class="phead"><h2>접근성 발견</h2>'
            f'<span class="pnote">{len(a11y)}건{note}</span></div>'
            f'<div class="pbody">{items}</div></section>')

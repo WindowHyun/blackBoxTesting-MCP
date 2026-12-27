@@ -22,6 +22,7 @@ from datetime import datetime
 from typing import Any
 
 from ..browser import get_session
+from ..browser.session import forget_resolved_secrets
 from ..config import CONFIG, effective_browser
 from ..tools.assertion import assert_
 from ..tools.dialog import expect_dialog
@@ -550,7 +551,7 @@ async def run(
     report.compute_regression(result)                      # SM-07
     # Records are already scrubbed at append time, so the run's resolved secrets
     # can be dropped now — bounds growth and stops cross-scenario over-scrub (L1).
-    secrets.clear_registry()
+    forget_resolved_secrets()
     return result
 
 

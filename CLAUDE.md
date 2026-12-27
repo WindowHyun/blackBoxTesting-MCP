@@ -92,7 +92,7 @@ GitHub Release 발행 또는 Actions `Release → Run workflow`).
 - 콘솔/네트워크 버퍼는 1000건 캡, recorder 스텝 번호는 단조 카운터(`len(_LOG)+1` 아님).
 - FastMCP Context 주입은 **타입 어노테이션 기반** — `ctx: Context | None = None`처럼 어노테이션 필수, 없으면 스키마에 입력 파라미터로 노출된다(DESIGN §13).
 - 리포트↔스크린샷은 **동일 `run_id` 공유**(`result["run_id"]`, `save()`가 파일명에 재사용) → 리테인션이 run 단위로 함께 보관/삭제(DESIGN §7.2). 스크린샷 태그는 `{run_id}_{name}` — id를 앞에 둬 `_STAMP_RE`가 name의 숫자에 오염되지 않는다.
-- `register_all`은 멱등(중복 등록 방지 가드). scrub 레지스트리(`secrets._RESOLVED_SECRETS`)는 flow 경계(`recorder.reset`·`runner.run` 종료)에서 clear — 레코드는 append 시점에 이미 스크럽됨.
+- `register_all`은 멱등(중복 등록 방지 가드). scrub 레지스트리(`secrets._RESOLVED_SECRETS`)는 flow 경계(`recorder.reset`·`runner.run` 종료)에서 clear — 레코드는 append 시점에 이미 스크럽됨. 살아 있는 버퍼에는 원문이 남으므로 경계에서는 `clear_registry()`가 아니라 `session.forget_resolved_secrets()`(버퍼를 먼저 치환)를 쓴다.
 - CLI `--parallel` 자식은 `REPORT_RETENTION=0`(부모가 1회 정리), 시그널사는 error, `--timeout` 워치독, `--junit`은 자식별 임시 파일을 부모가 병합(죽은 자식은 실패 suite 합성). `--tag/--priority`는 시나리오 단위 선택(스텝 단위 아님), 0건이면 exit 2. stdout이 MCP 파이프가 아니라 print 자유(서버와 달리).
 - navigate 판정은 **상태코드 기반**(`status>=400` 실패, `None`=file://·타임아웃은 통과, 스텝 `expect_status`로 정확 일치 검증). runner·recorder 양쪽 동일.
 - D2 bare-string 체인은 testid→**role+name(흔한 role 순회)**→text — 단, 공백 포함 CSS 신호(`#form input`, `div > a`)는 CSS 프로브가 선행(0건이면 체인 계속 → `Order #123` 같은 텍스트는 텍스트 티어). CSS 즉시 확정은 `# [ ] >` 또는 선행 `.` **이고 공백 없음**일 때만. `locate()`(sync)는 보수적 — 공백 있으면 텍스트. `resolved_by`는 `role=button`처럼 구체 표기.
@@ -123,6 +123,12 @@ GitHub Release 발행 또는 Actions `Release → Run workflow`).
   URL 단언(`raw.kind`가 `url_is`/`url_contains`)의 `actual`/`expected`·`raw.url`/`raw.expect_url`(`mask_step`)·`meta.target_url`·navigate `ai_reason`/오류 문구(Playwright는 대상 URL을 원문 두 번 인용).
   앱이 스스로 만든 토큰(`#access_token=`, `?token=`)은 `${VAR}` 레지스트리가 모르기 때문. **자유 텍스트(콘솔 text·dialog·`ai_reason` 나머지)는 이름 기반으로 건드리지 않는다**(증거 가치). 리포트에 URL을 싣는 새 필드는 `url_field` 경유.
   `code` 파라미터는 의도적으로 민감 이름이 아니다. 실시간 `get_network_errors`/`list_tabs`는 `scrub`만(모델에겐 실제 URL이 필요).
+- **스텝 증거는 버퍼 항목의 `__dict__`** — `scrub_record`는 복사본을 고친다. 제자리 마스킹은 실시간 읽기
+  도구의 답을 `***`로 바꾼다(이벤트가 스텝 안에 들어오는 빠른 환경에서만 재현).
+- **Windows 리다이렉트 stdout은 코드 페이지** — CLI `main`이 `errors="replace"`를 건다(서버 stdout은 MCP SDK
+  소관). 리포트의 상대 경로는 `as_posix()`. Playwright 1.66+ 스냅샷은 `"이름" [required]: 값`처럼 상태를 끼운다.
+- 오탐이 재실행을 깨는 자리(저장 시나리오 치환·요소 `name`/`id` 판정)는 `secrets.names_a_credential`
+  (`author`/`tokenizer` 우연만 제외, `author_token`은 잡는다). `press`의 키 이름은 값이 아니다.
 - 마스킹 어휘는 `secrets.is_sensitive_name`(하이픈/언더스코어 무시) 한 곳 — URL/바디 마스킹(`redact_url`/`redact_body`)은 키 이름 기반이며 객체/배열 값·프래그먼트·multipart·XML·텍스트까지 덮는다(`tests/test_redaction.py`가 누수 케이스+네거티브 컨트롤을 고정).
 - flaky 이력 키는 `report._step_key`(index+action+대상 지문) — index만 쓰면 스텝 삽입 시 이웃 스텝의 이력이 합쳐진다. 지문엔 **값(value/expected)을 넣지 않는다**.
 - **`trace.zip`(`trace_on_failure`)에는 입력값이 평문**으로 남는다 — 리포트 마스킹이 닿지 않는다. 공유 전 주의.

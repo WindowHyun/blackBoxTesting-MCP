@@ -13,6 +13,7 @@ registration path (`FastMCP.call_tool`, what Claude Desktop uses).
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import inspect
 import json
 import typing
@@ -229,3 +230,40 @@ async def test_module_level_functions_stay_unwrapped(session, monkeypatch):
     await interact("type", "#pw", value="${LEAK_PW}")
     await asyncio.sleep(0.8)
     assert SECRET in json.dumps(await get_console_logs(), ensure_ascii=False)
+
+
+async def test_read_tools_keep_the_real_url_after_a_step_is_recorded(session, monkeypatch,
+                                                                     tmp_path):
+    """Waiting for network idle puts the failed request inside the recorded step,
+    so the step record is built from it. Redacting the record must not rewrite
+    what the live tool answers: the model needs the real URL to act on it."""
+    server = _registered_server(monkeypatch, scrub=True)
+    page = tmp_path / "p.html"
+    page.write_text("<title>p</title><script>"
+                    "fetch('http://127.0.0.1:9/ping?token=app-made-1').catch(()=>{})</script>",
+                    encoding="utf-8")
+    await server.call_tool("navigate", {"url": page.as_uri(), "wait_until": "networkidle"})
+
+    assert "token=app-made-1" in _text(await server.call_tool("get_network_errors", {}))
+
+
+@pytest.mark.parametrize("boundary", ["a recorded flow is saved", "a scenario run ends"])
+async def test_read_tools_stay_clean_after_the_flow_forgets_its_secrets(
+        session, monkeypatch, tmp_path, boundary):
+    """The ${VAR} registry is cleared when a flow ends, but its evidence stays in
+    the live buffers: the values have to leave them first."""
+    from blackbox_mcp.testing import recorder, report, runner
+
+    monkeypatch.setattr(report, "CONFIG",
+                        dataclasses.replace(report.CONFIG, report_dir=tmp_path))
+    server = _registered_server(monkeypatch, scrub=True)
+    call = await _drive_echo_page(server, monkeypatch)
+    if boundary == "a recorded flow is saved":
+        recorder.reset()                    # what save_report does after writing
+    else:
+        await runner.run([{"action": "wait", "ms": 100}], name="boundary")
+
+    for tool in ("get_console_logs", "get_network_errors", "get_dialogs"):
+        out = await call(tool)
+        assert SECRET not in out, f"{tool}:\n{out}"
+        assert "${LEAK_PW}" in out, f"{tool} lost the evidence:\n{out}"

@@ -7,6 +7,8 @@ submitting returned the real password into the model's context (review P1).
 """
 from __future__ import annotations
 
+import re
+
 import pytest
 from conftest import fixture_url
 
@@ -38,7 +40,9 @@ async def test_a11y_masks_a_credential_named_field_even_when_unregistered(form):
     it is hidden by the field's accessible name instead."""
     await interact("type", "input[type=password]", "ab12")
     text = await snapshot(mode="a11y")
-    assert "ab12" not in text and '- textbox "비밀번호": ***' in text
+    assert "ab12" not in text
+    # Newer Playwright prints states between the name and the value ("[required]").
+    assert re.search(r'- textbox "비밀번호"[^:\n]*: \*\*\*', text), text
 
 
 async def test_dom_never_prints_a_password_inputs_value(form):

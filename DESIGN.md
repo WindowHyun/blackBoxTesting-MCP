@@ -1204,6 +1204,18 @@ Chromium 다운로드(`mcp.run()` 이전)가 Desktop의 시작 대기 시간 안
 - **`file://` 페이지의 `localStorage`는 직전 이동이 쓴 값이 안 보일 수 있다**(부하 시 360회 중 42~56회.
   0.5초 대기해도 같음, `http://`는 0회). 저장소 상태를 검증하는 테스트는 HTTP 서버로 띄울 것.
 
+**CI의 실 브라우저에서 드러난 사실(2026-12-27)** — Playwright 1.66.1 · Chrome for Testing 161.
+- **Playwright 1.66은 a11y 스냅샷의 이름과 값 사이에 상태를 붙인다**: `- textbox "비밀번호" [required]: ***`.
+  1.65.3은 같은 페이지에서 붙이지 않는다(Chromium 158·161 모두 — 4조합 실측). 값 마스킹은 `[^:\n]*`와 줄 끝
+  일치라 영향이 없다. 스냅샷을 파싱할 때 이름 바로 뒤에 `:`가 온다고 가정하지 말 것.
+- **Windows의 리다이렉트된 stdout은 코드 페이지(cp1252·cp949)** 라 `▶`·`✓`, cp1252에서는 한글까지
+  `print`하면 `UnicodeEncodeError`로 죽는다(`PYTHONIOENCODING=cp1252`로 재현). CLI는 `errors="replace"`로
+  바꿔 찍는다. 리포트의 스크린샷 상대 경로는 OS와 무관하게 `/` 구분자.
+- **스텝 증거의 `__dict__`는 살아 있는 버퍼 항목 그 자체**다 — 제자리에서 마스킹하면 실시간 읽기 도구
+  (`get_network_errors` 등)가 리포트용 `***`를 답한다(이벤트가 스텝 안에 들어오는 빠른 러너에서만 드러남).
+  `scrub_record`는 복사본을 고치고, 흐름이 끝나 레지스트리를 비울 때는 버퍼의 텍스트를 먼저 치환한다
+  (`session.forget_resolved_secrets`) — 그러지 않으면 저장·실행 직후의 `get_console_logs`가 원문을 답한다.
+
 **MCP Prompts** — `@mcp.prompt(name=, description=)` 데코레이터, 문자열 인자 → 문자열
 반환이 user 메시지로 직렬화, 인자는 클라이언트에 `PromptArgument`로 노출 ✅
 (슬래시 명령 ui-test/ui-scenario/ui-login/ui-generate/ui-sync)
@@ -1258,8 +1270,11 @@ PRD 보안 제약(로컬 전용·자격증명 마스킹·외부 전송 없음) �
   (`export._CARRIERS`)가 된다. 같은 값은 타이핑 스텝과 같은 이름을 받으므로 환경변수만 주면 재실행된다
   (로그인 흐름을 녹화→저장→재실행해 8/8 통과, 저장 파일·응답에 원문 없음을 확인).
   저장 시나리오의 URL·필터 치환은 리포트 마스킹보다 좁다: `author`·`tokenizer`처럼 단어가 우연히
-  포함된 이름은 원문으로 둔다(placeholder는 재실행에 환경변수를 요구한다). 실제 키·세션 ID일 수 있는
-  `key`·`sid`·`session`은 값이 평범해도 placeholder가 된다.
+  포함된 이름은 원문으로 둔다(placeholder는 재실행에 환경변수를 요구한다). 우연히 겹치는 글자만 빼고
+  판정하므로 `author_token`은 자격증명이다(`secrets.names_a_credential`). 실제 키·세션 ID일 수 있는
+  `key`·`sid`·`session`은 값이 평범해도 placeholder가 된다. `press`의 키 이름(`Enter` 등)은 입력값이
+  아니므로 치환하지 않는다. `interact`도 `name`/`id`가 자격증명인 필드(`css=#k` + `name=api_key`)는 값을
+  가린다.
   **남은 한계:** 비밀번호도 자격증명 이름도 아닌 필드의 값은 a11y 스냅샷에 보인다 · 화면에 평문으로
   렌더링된 값은 스크린샷에 찍힌다 · `trace.zip`은 평문 · 요청 바디/URL 마스킹은 여전히 키 이름 기반이라
   키 없이 값만 적은 `body_contains`·본문 텍스트 단언의 기댓값은 못 알아본다.

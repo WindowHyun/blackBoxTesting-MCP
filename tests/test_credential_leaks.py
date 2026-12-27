@@ -247,6 +247,30 @@ async def test_an_assertion_still_shows_an_ordinary_value(session):
     assert result["actual"] == "Busan"
 
 
+# A field can say it is a credential only through its own name or id: the selector
+# says nothing and it is not a password input.
+@pytest.mark.parametrize("markup", [
+    "<input id=k name=api_key>",
+    "<textarea id=k name=client_secret></textarea>",
+    "<input id=k name=author_token>",
+])
+async def test_typing_into_a_field_named_like_a_credential_is_never_saved(session, markup):
+    await session.page.set_content(markup)
+    await recorder.run_and_record("interact", interact, (), {
+        "action": "type", "selector": "css=#k", "value": "sk-live-Literal-7"})
+    steps, _ = recorder.scenario_steps(include_failed=True)
+    assert "sk-live-Literal-7" not in json.dumps([steps, recorder.steps()], ensure_ascii=False)
+    assert "${" in steps[0]["value"]
+
+
+async def test_typing_into_an_author_field_is_saved_as_typed(session):
+    """ "auth" inside "author" must not make the replay demand a variable."""
+    await session.page.set_content("<input id=k name=author>")
+    await recorder.run_and_record("interact", interact, (), {
+        "action": "type", "selector": "css=#k", "value": "Kim Writer"})
+    assert recorder.scenario_steps(include_failed=True)[0][0]["value"] == "Kim Writer"
+
+
 # An assertion carries its expected value, and on a password field that value IS
 # the password (or a guess at it).
 _PW_PAGE = "<meta charset=utf-8><input id=f type=password>"
@@ -408,7 +432,8 @@ def test_names_that_only_contain_a_credential_word_are_saved_as_given(tool, fiel
     assert export.build_step(tool, {"url_contains": "/s", field: value})[0][field] == value
 
 
-@pytest.mark.parametrize("name", ["key", "sid", "session", "authorization"])
+@pytest.mark.parametrize("name", ["key", "sid", "session", "authorization",
+                                  "author_token", "author_password"])
 def test_names_that_can_hold_a_key_or_session_id_are_placeholders(name):
     export.reset()
     step, _ = export.build_step("navigate", {"url": f"http://h/s?{name}=Expected-Literal-7"})

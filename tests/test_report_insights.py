@@ -147,6 +147,18 @@ def test_an_unchanged_step_keeps_its_history_when_a_value_changes(report_dir):
     assert r["flaky"]["window"] == 2
 
 
+def test_editing_a_request_assertion_starts_a_fresh_history():
+    """It has no selector: the filters are what tell one assertion from another."""
+    def request(url="/api/a", method="POST", body=None):
+        return _step(2, 5, "assert_request", raw={
+            "action": "assert_request", "url_contains": url, "method": method,
+            "body_contains": body})
+    base = report._step_key(request())
+    assert report._step_key(request()) == base
+    for edited in (request(url="/api/b"), request(method="PUT"), request(body="qty=2")):
+        assert report._step_key(edited) != base
+
+
 def test_skipped_steps_record_no_outcome(report_dir):
     first = [_step(1, 5, "navigate"), _step(2, 5, "assert", passed=False)]
     report.compute_regression(_result(first))

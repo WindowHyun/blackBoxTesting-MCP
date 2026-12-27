@@ -13,6 +13,7 @@ import json
 
 import pytest
 
+from blackbox_mcp.browser.listeners import ConsoleEntry, DialogEntry, NetworkEntry
 from blackbox_mcp.testing import secrets
 
 LEAK = "hunter2zz"
@@ -136,3 +137,27 @@ def test_redact_url_still_scrubs_resolved_secrets(monkeypatch):
         assert secrets.redact_url("http://h/p/abcdef123456/x") == "http://h/p/${MY_TOKEN}/x"
     finally:
         secrets.clear_registry()
+
+
+# ── redacting a record must not reach into the live buffers ──────────────
+# Step records are built from the buffer entries' own __dict__; rewriting those
+# in place made get_network_errors answer with the report's masked URL.
+def test_redacting_a_step_record_leaves_the_buffer_entries_alone(monkeypatch):
+    monkeypatch.setenv("MY_TOKEN", "abcdef123456")
+    secrets.resolve("${MY_TOKEN}")
+    url = "http://h/ping?token=" + LEAK
+    network = NetworkEntry(url=url, method="GET", failure="x")
+    console = ConsoleEntry(level="error", text="typed:abcdef123456", location=url + ":3", ts=0.0)
+    dialog = DialogEntry(type="alert", message="dlg:abcdef123456", handled="accept",
+                         expected=False, ts=0.0)
+
+    record = secrets.scrub_record({
+        "expected": None, "actual": None, "ai_reason": None, "ai_suggestion": None,
+        "network_errors": [network.__dict__], "console_errors": [console.__dict__],
+        "dialogs": [dialog.__dict__]})
+
+    assert record["network_errors"][0]["url"].endswith("token=***")
+    assert record["console_errors"][0]["text"] == "typed:${MY_TOKEN}"
+    assert record["dialogs"][0]["message"] == "dlg:${MY_TOKEN}"
+    assert network.url == url and console.location == url + ":3"
+    assert console.text == "typed:abcdef123456" and dialog.message == "dlg:abcdef123456"

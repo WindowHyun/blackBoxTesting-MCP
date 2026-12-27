@@ -74,6 +74,17 @@ def is_sensitive_name(name: str) -> bool:
     return any(t in _SENSITIVE_TOKENS for t in _TOKEN_SPLIT.split(low))
 
 
+# "auth" inside "author" and "token" inside "tokenizer" are accidents of spelling.
+_ACCIDENTS = re.compile(r"author(?!i[sz])|tokeni[sz]")
+
+
+def names_a_credential(name: str) -> bool:
+    """:func:`is_sensitive_name` for where a false positive costs something (a
+    replayed URL or step): only the accidental letters are set aside, so
+    "author" does not count and "author_token" still does."""
+    return is_sensitive_name(_ACCIDENTS.sub("", str(name or "").lower()))
+
+
 def resolve(value: str) -> str:
     """Substitute ${VAR} references from the environment.
 
@@ -223,12 +234,16 @@ def scrub_record(record: dict) -> dict:
     if (record.get("raw") or {}).get("kind") in _URL_KINDS:
         record["actual"] = url_field(record["actual"])
         record["expected"] = redact_fragment(url_field(record["expected"]))  # may be a piece
-    for entry in record.get("console_errors") or []:
+    # The evidence entries are the live buffers' own dicts (``__dict__``): copy
+    # them first, or the read tools start answering with the report's text.
+    for key in ("console_errors", "network_errors", "dialogs"):
+        record[key] = [dict(entry) for entry in record.get(key) or []]
+    for entry in record["console_errors"]:
         entry["text"] = scrub(entry.get("text"))
         entry["location"] = redact_location(entry.get("location"))
-    for entry in record.get("network_errors") or []:
+    for entry in record["network_errors"]:
         entry["url"] = url_field(entry.get("url"))
-    for entry in record.get("dialogs") or []:
+    for entry in record["dialogs"]:
         # A prompt's message can echo back a value the flow just typed.
         entry["message"] = scrub(entry.get("message"))
     return record

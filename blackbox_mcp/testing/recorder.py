@@ -65,7 +65,8 @@ def reset() -> None:
     _A11Y.reset()
     # A flow boundary is also the scrub-registry boundary: values re-register
     # on the next resolve(), so this only bounds growth/cross-flow bleed.
-    secrets.clear_registry()
+    from ..browser.session import forget_resolved_secrets
+    forget_resolved_secrets()
 
 
 def _bound_args(fn, args: tuple, kwargs: dict) -> dict:

@@ -90,6 +90,14 @@ class EventBuffers:
     # before expect_dialog could accept it. One handler, one decision.
     dialog_handler: Callable[[Any], Any] | None = None
 
+    def rewrite_text(self, clean: Callable[[str], str]) -> None:
+        """Run ``clean`` over every text a read tool can hand back."""
+        for entry in (*self.console, *self.network, *self.dialogs, *self.requests):
+            for name in ("text", "location", "url", "message", "post_data", "failure"):
+                value = getattr(entry, name, None)
+                if value:
+                    setattr(entry, name, clean(value))
+
     def add_console(self, entry: ConsoleEntry) -> None:
         self.console.append(entry)
         if len(self.console) > _MAX_EVENTS:

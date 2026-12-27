@@ -14,6 +14,7 @@ from typing import Any
 
 from .. import guard
 from ..config import CONFIG, effective_browser
+from ..testing import secrets
 from .listeners import EventBuffers, NetworkEntry, attach
 
 log = logging.getLogger(__name__)
@@ -758,6 +759,14 @@ async def get_session() -> BrowserSession:
     # serialize shutdown/restart behind an unrelated page load.
     await session.settle()
     return session
+
+
+def forget_resolved_secrets() -> None:
+    """The end of a flow: drop the ${VAR} scrub registry, taking those values out
+    of the live evidence first (it stays readable). Starts no browser."""
+    if _SESSION is not None:
+        _SESSION.buffers.rewrite_text(secrets.scrub)
+    secrets.clear_registry()
 
 
 async def close_session() -> None:

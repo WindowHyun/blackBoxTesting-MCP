@@ -135,6 +135,20 @@ def test_non_writing_actions_keep_their_value():
     assert s["value"] == "x"          # click is not a credential write
 
 
+@pytest.mark.parametrize("key", ["Enter", "Tab", "Control+a"])
+def test_a_key_press_is_not_a_typed_value(key):
+    """"Press Enter on the password field" replayed as a variable would not run."""
+    s, _ = export.build_step("interact", {"action": "press", "selector": "#password",
+                                          "value": key}, sensitive=True)
+    assert s["value"] == key
+
+
+def test_a_single_character_pressed_into_a_password_field_is_still_hidden():
+    s, _ = export.build_step("interact", {"action": "press", "selector": "#password",
+                                          "value": "k"}, sensitive=True)
+    assert s["value"] == "${PASSWORD}"
+
+
 def test_reset_forgets_name_assignments():
     export.build_step("interact", {"action": "type", "selector": "#pw", "value": "one-pass"})
     export.build_step("interact", {"action": "type", "selector": "#pw", "value": "two-pass"})

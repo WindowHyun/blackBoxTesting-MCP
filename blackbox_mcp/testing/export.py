@@ -105,10 +105,6 @@ _CARRIERS = {
 }
 _USERINFO = re.compile(r"(://[^/?#@:]*:)([^/?#]+)(?=@)")      # user:PASSWORD@host
 _URL_PARTS = re.compile(r"([?#&;])")
-# Names that merely CONTAIN a credential word ("?author=kim" has "auth"). A
-# placeholder changes what a replay needs, so these are saved as written; the
-# names that can hold a real key or session id (key, sid, session) are not.
-_PLAIN_NAMES = re.compile(r"author(?!i[sz])|tokeni[sz]")
 
 _SALT = os.urandom(8)
 _NAMES: dict[str, str] = {}          # salted digest of a literal → placeholder name
@@ -145,14 +141,11 @@ def _placeholder_for(literal: str, selector: str) -> str:
 
 def _with_placeholders(text: str, *, is_url: bool) -> str:
     """A URL or request filter with its credential values turned into ${VAR}s."""
-    def plain(name):
-        return _PLAIN_NAMES.search(name.lower()) is not None
-
     def swap(m):
         quote, name, sep, val = m.groups()
         q = val[0] if val[:1] in ('"', "'") else ""
         literal = val[len(q):len(val) - len(q)]
-        if (plain(name) or not secrets.is_sensitive_name(name) or not literal
+        if (not secrets.names_a_credential(name) or not literal
                 or literal[0] in "{[" or _VAR.search(literal)):    # {[ : see below
             return m.group(0)
         return f"{quote}{name}{quote}{sep}{q}{_placeholder_for(literal, name)}{q}"
@@ -162,8 +155,10 @@ def _with_placeholders(text: str, *, is_url: bool) -> str:
         return m.group(1) + (pw if _VAR.search(pw) else _placeholder_for(pw, "password"))
 
     def renamed(m):
+        # "author" only looks sensitive: it must not count in the last look below.
         quote, name, sep, val = m.groups()
-        return f"{quote}x{quote}{sep}{val}" if plain(name) else m.group(0)
+        accident = secrets.is_sensitive_name(name) and not secrets.names_a_credential(name)
+        return f"{quote}x{quote}{sep}{val}" if accident else m.group(0)
 
     def each_pair(fn, s):
         # A URL is split first: "http:" would otherwise swallow all that follows.
@@ -199,7 +194,10 @@ def build_step(tool_name: str, bound: dict[str, Any], *,
 
     if tool_name == "interact":
         val = step.get("value")
-        writes = step.get("type") in _VALUE_WRITERS
+        # press takes a key name ("Enter", "Control+a"), which is not what the
+        # field holds; only a single character could be part of a secret.
+        writes = (step.get("type") in _VALUE_WRITERS
+                  and not (step.get("type") == "press" and len(str(val)) > 1))
         if (isinstance(val, str) and writes and not _VAR.search(val)
                 and (sensitive or secrets.is_sensitive_name(str(step.get("selector", ""))))):
             step["value"] = _placeholder_for(val, str(step.get("selector", "")))
