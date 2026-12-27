@@ -102,10 +102,20 @@ GitHub Release 발행 또는 Actions `Release → Run workflow`).
 - `ai_reason`/`ai_suggestion`은 러너에선 **규칙 기반**(리포트 각주로 명시) — 대화형(Claude)에선 호스트 LLM이 보강. 필드명은 스키마(DESIGN §6.1)라 유지.
 - 서버는 **단일 테넌트**(프로세스당 세션 1개·전역 recorder). 병렬은 CLI 프로세스 분리로만. 공유 서버는 스코프 밖(아키텍처 재작업 필요).
 - **모델에게 되돌아가는 텍스트도 비밀을 새로 만든다**: `aria_snapshot`은 입력 필드의 현재 값을(비밀번호 포함) 그대로 찍는다 →
-  `snapshot`은 `scrub` + 자격증명 이름 필드 마스킹 + dom의 password/hidden 값 생략. 콘솔·실패 요청 URL·dialog·탭 제목도 같은 경로였다(O1) →
-  **레지스트리의 `_with_scrub`이 모든 도구 반환값에 `scrub_deep`**(dict 값·list/tuple 항목의 문자열만, 키/`Image`/기타는 통과, 레지스트리가 비면 무복사 통과)을 건다.
+  `snapshot`은 `scrub` + 자격증명 이름 필드 마스킹 + **DOM에 물어본 비밀번호 필드 값 제거**, dom 모드는 입력값·textarea 내용을 싣지 않는다. 콘솔·실패 요청 URL·dialog·탭 제목도 같은 경로였다(O1) →
+  **레지스트리의 `_with_scrub`이 모든 도구 반환값에 `scrub_deep`**(dict 값·list/tuple 항목의 문자열만, 키/`Image`/기타는 통과, 바뀐 게 없으면 원본 객체 그대로)을 건다.
   새 도구는 자동 적용이지만 **반환 타입이 `dict`/`str`/`list[dict]`/`Image` 밖이면 `scrub_deep`을 확장**할 것(`tests/test_registry_scrub.py`가 감시). 모듈 레벨 함수는 래핑되지 않는다
-  (`run_scenario`·CLI는 원본을 받고, 리포트는 레코드를 스스로 scrub). 남은 갭: 도구가 던진 **예외 메시지**는 scrub되지 않는다.
+  (`run_scenario`·CLI는 원본을 받고, 리포트는 레코드를 스스로 scrub). 도구가 던진 예외 메시지도 래퍼가 scrub한다.
+- **페이지 내용을 글로 옮기는 코드를 추가하면 비밀번호 누출부터 확인**(`tests/test_credential_leaks.py`): 비밀번호는 `${VAR}`가
+  아니어도 페이지에 이미 채워져 있을 수 있다. 실측(DESIGN §13): Playwright 오류는 요소를 **이스케이프 없이** 인용하고
+  `fill("원문")`·textarea 내용까지 싣는다, axe는 `input[value="…"]` 셀렉터를 만든다, `textContent`는 textarea 내용을 포함한다.
+  `scrub`이 인용된 요소를 마스킹(`redact_markup`)하므로 **예외 문구는 반드시 `scrub` 경유**. 반대로 **재실행되는 데이터**
+  (시나리오 스텝 export)는 `scrub`이 아니라 `unresolve` — 입력값 안의 마크업을 가리면 다른 것을 타이핑하게 된다.
+  페이지를 읽는 수집 JS는 `textContent` 대신 `tools/_dom.py`의 `textOf`.
+  **모델이 도구 인자로 적은 비밀번호**도 파일에 남는다 — 단언 `expected`·`assert_request` 필터·URL 인자는 `mask_step`
+  (리포트)과 `export.build_step`(시나리오는 `${VAR}`, URL류는 `export._CARRIERS`)이 처리한다. 값·URL을 받는 새 인자를
+  추가하면 양쪽에 반영할 것. "자격증명이 들어 있나"는 `has_literal_credential`(가림 표시 `***`가 새로 생겼는가)로 —
+  문자열 비교는 URL 파서의 정규화(`/search?` → `/search`)를 자격증명으로 오인해 재실행을 깨뜨린다.
 - **래퍼는 서명을 직접 게시한다**: `_with_recorder`의 `__signature__`는 문자열 어노테이션을 들고 있고 `functools.wraps`가 이를 바깥 래퍼로 복사한다 →
   평가하지 않으면 `Literal[...]` 같은 모듈-로컬 타입 파라미터가 있는 **레코더 도구는 등록 자체가 실패**(pydantic "not fully defined", 실측 — DESIGN §13).
   `_with_scrub`이 `typing.get_type_hints`로 평가한 `__signature__`/`__annotations__`를 만든다(스키마 동일성 + 합성 도구 테스트로 고정). 새 래퍼를 겹칠 때도 같은 규칙.
@@ -115,5 +125,8 @@ GitHub Release 발행 또는 Actions `Release → Run workflow`).
   `code` 파라미터는 의도적으로 민감 이름이 아니다. 실시간 `get_network_errors`/`list_tabs`는 `scrub`만(모델에겐 실제 URL이 필요).
 - 마스킹 어휘는 `secrets.is_sensitive_name`(하이픈/언더스코어 무시) 한 곳 — URL/바디 마스킹(`redact_url`/`redact_body`)은 키 이름 기반이며 객체/배열 값·프래그먼트·multipart·XML·텍스트까지 덮는다(`tests/test_redaction.py`가 누수 케이스+네거티브 컨트롤을 고정).
 - flaky 이력 키는 `report._step_key`(index+action+대상 지문) — index만 쓰면 스텝 삽입 시 이웃 스텝의 이력이 합쳐진다. 지문엔 **값(value/expected)을 넣지 않는다**.
+- **`trace.zip`(`trace_on_failure`)에는 입력값이 평문**으로 남는다 — 리포트 마스킹이 닿지 않는다. 공유 전 주의.
+- 시나리오 사이 격리(`cli._isolate`)는 `clear_emulation()` → `reset()` 순서 — `reset()`만 하면 `set_viewport`가 다음 시나리오로 샌다.
+  저장소 누수 테스트는 `file://`이 아니라 HTTP 서버로(`file://` localStorage는 직전 이동의 쓰기가 안 보일 수 있다).
 - CI 레인(`.github/workflows/ci.yml`): lint(ruff·mypy) · unit(3 OS, 브라우저 없음) · browser(3 OS, 실 Chromium). browser의 Windows/macOS는 `experimental: true`(`continue-on-error`) — green 이력이 쌓이면 matrix에서 false로 올려 게이트화. 로컬에서 검증 불가(워크플로 YAML 문법만 확인됨).
 - 린트 게이트: `ruff check blackbox_mcp`·`mypy blackbox_mcp` 둘 다 CI 차단(현재 clean). 세션의 Playwright 속성은 `Any`로 타입(옵셔널-init — 생존은 `is_alive()`가 런타임 보장). mypy 메이저는 pyproject에서 `<2` 캡.

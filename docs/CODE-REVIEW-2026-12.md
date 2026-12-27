@@ -1,5 +1,12 @@
 # 코드 리뷰 리포트 — 실사용 가능 수준 평가 (2026-12-07)
 
+> **정정(2026-12-26): 아래 판정은 과대평가였다.** 이 리뷰와 이후 작업은 열려 있던
+> [23번 PR](https://github.com/WindowHyun/blackBoxTesting-MCP/pull/23)의 결함 10건(저장 형식 오타 시 기록 유실,
+> 거절 버튼 클릭 등)을 확인하지 않았고, 비밀번호가 스냅샷·접근성 결과·오류 문구·리포트로 새는 경로도
+> 놓쳤다. 둘 다 `claude/adoring-feynman-1din62`에서 고쳤다(`4368f96`, `5424778`, `9f1ab96`, `4d43c8a`,
+> `58fc06d`, `42d1145`) —
+> `main`과 PyPI 0.2.0에는 아직 반영되지 않았다. 남은 한계는 `DESIGN.md §14`.
+
 대상: `main` 계열 HEAD `dd4dd08` (`ui-blackbox-mcp` 0.2.0, PyPI 게시본과 동일 버전)
 환경: Python 3.13.18 · Playwright 사전설치 Chromium · Linux
 

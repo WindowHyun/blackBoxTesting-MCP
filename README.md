@@ -325,6 +325,15 @@ In chat, the `status` tool reports version/mode/liveness for debugging.
 - The server is **single-tenant** — one browser/session per process. True
   parallelism is via `--parallel` (one subprocess per scenario), not a shared
   server.
+- **Password field values** are masked in snapshots, tool error messages and
+  accessibility findings. A password you type, assert on or put in a URL is
+  written as `***` in reports and as a `${PASSWORD}`-style placeholder in saved
+  scenarios, recognised by the field's type and name or the URL/body key name.
+  Other fields' values do show in the a11y `snapshot`, and anything readable on
+  screen is in the screenshots.
+- A `trace_on_failure` `trace.zip` holds **typed and pre-filled values in
+  plaintext** — report masking does not reach it. Check a trace from a run that
+  handled credentials before sharing it.
 
 ---
 

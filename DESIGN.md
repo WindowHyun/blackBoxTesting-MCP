@@ -800,7 +800,8 @@ maxlength·select 옵션·accept)과 구조(링크·표·모달·iframe)에서 �
   스케줄링만 바꿔야 할 플래그가 **같은 스위트의 판정을 바꿨고** 기본값이 새는
   쪽이었다. 의도적으로 이어 붙이는 스위트(한 번 로그인 후 재사용)는
   `--share-session`으로 예전 동작을 선택한다(`--parallel`과는 공유할 세션이
-  없으므로 거부).
+  없으므로 거부). 격리는 `set_viewport`의 에뮬레이션도 푼다 — 그건 `reset()`을 넘어
+  유지되도록 설계돼 있어(§5) 컨텍스트 초기화만으로는 다음 시나리오가 좁은 화면을 물려받는다.
 - 시나리오 하나가 예외로 죽어도(브라우저 기동 실패·디스크 풀 등) 합성 error 결과로
   기록하고 스위트를 계속 — 완료 결과·JUnit이 유실되지 않는다.
 - `ui-blackbox doctor` — 브라우저 해석 가능 여부·출력 디렉토리 쓰기 가능·유효 설정
@@ -1146,7 +1147,7 @@ dict(`cookies`,`origins`)를 반환하고 `new_context(storage_state=<dict>)`가
   "clients MUST consider tool annotations to be untrusted unless they come from trusted servers."
   클라이언트는 도구 호출 타임아웃을 구현해야 한다(SHOULD) — 진행 알림·취소는 그 페이지에 없음.
   "Stateful Tools"(비규범): "MCP has no protocol-level session, so a server cannot rely on implicit
-  per-connection state." — 생성 도구가 돌려준 명시적 핸들을 이후 호출의 인자로 넘기는 패턴을
+  per-connection state to relate one tool call to the next." — 생성 도구가 돌려준 명시적 핸들을 이후 호출의 인자로 넘기는 패턴을
   권장. `tools/list`는 연결별로 달라지면 안 된다("MUST NOT vary per-connection") — 이 서버의
   목록은 시작 시 고정이라 해당 없음.
 - **Claude Desktop·MCPB**(claude.com/docs/connectors/building/mcpb,
@@ -1189,6 +1190,20 @@ Chromium 다운로드(`mcp.run()` 이전)가 Desktop의 시작 대기 시간 안
 호출의 실제 타임아웃·annotations가 승인 프롬프트에 주는 영향·`instructions` 주입(앞 블록과 동일)
 ④ 토큰 수, 그리고 절차 지식을 스킬로 옮겼을 때의 모델 행동(모델 호출 평가 필요).
 
+**비밀번호 누출 점검(2026-12-26)에서 실측한 사실** — Playwright 1.65.3 · Chromium 158 · axe-core 4.14.1.
+`testing/secrets.py`의 `redact_markup`/`mask_field_values`와 `tests/test_credential_leaks.py`가 여기에 맞춰져 있다.
+- **`aria_snapshot`은 입력 필드의 현재 값을 그대로 찍는다**(비밀번호 포함). 형태: 레이블이 없으면 `- textbox: 값`,
+  `/placeholder` 자식이 있으면 `- text: 값`, 따옴표·특수문자·숫자는 YAML 따옴표+이스케이프, 공백은 접힘.
+  `mode="ai"`(=`depth`)는 iframe 내용까지 포함한다. open shadow root의 값도 나온다.
+- **axe의 target 셀렉터에 값이 들어간다** — 노드를 구별할 게 없으면 `input[value="…"]`.
+- **Playwright 오류 call log는 요소를 이스케이프 없이 인용**한다: 속성 값의 `"`·`>`도 그대로(긴 값은 `…`로
+  잘림), 실패한 `fill`은 `fill("입력값 원문")`. textarea는 **내용**이 태그 본문으로 나온다(줄바꿈은 `↵`).
+  strict mode 위반의 `aka get_by_text(…)`/`has_text=…` 제안에는 **자손 textarea의 내용**이 섞인다.
+- `innerText`는 textarea 내용을 빼지만 `textContent`는 넣는다(조상 요소까지).
+- **`trace.zip`에는 입력한 값과 미리 채워진 값이 평문**으로 남는다 — 마스킹 대상이 아니다.
+- **`file://` 페이지의 `localStorage`는 직전 이동이 쓴 값이 안 보일 수 있다**(부하 시 360회 중 42~56회.
+  0.5초 대기해도 같음, `http://`는 0회). 저장소 상태를 검증하는 테스트는 HTTP 서버로 띄울 것.
+
 **MCP Prompts** — `@mcp.prompt(name=, description=)` 데코레이터, 문자열 인자 → 문자열
 반환이 user 메시지로 직렬화, 인자는 클라이언트에 `PromptArgument`로 노출 ✅
 (슬래시 명령 ui-test/ui-scenario/ui-login/ui-generate/ui-sync)
@@ -1226,9 +1241,28 @@ PRD 보안 제약(로컬 전용·자격증명 마스킹·외부 전송 없음) �
   `actual`/`expected`·`raw.url`/`raw.expect_url`·`meta.target_url`·navigate `ai_reason`/오류 문구.
   **이름 기반은 URL 필드에만** 건다 — 콘솔 `text`·dialog 문구·`ai_reason`의 나머지 같은 자유 텍스트는
   해석된 `${VAR}` scrub만 한다(문장 전체를 이름으로 마스킹하면 리포트가 증거 가치를 잃는다).
-  **남은 한계:** 도구가 던진 예외의 메시지(FastMCP가 `isError` 결과로 바꾸는 텍스트)는 scrub 대상이 아니고, 실시간 `get_network_errors`/`list_tabs`의 URL은
+  도구가 던진 예외의 메시지(FastMCP가 `isError` 결과로 바꾸는 텍스트)도 2026-12-26부터 scrub한다(아래).
+  **남은 한계:** 실시간 `get_network_errors`/`list_tabs`의 URL은
   scrub만(이름 기반 아님 — 모델이 페이지로 이동하려면 실제 URL이 필요하다), `code` 쿼리 파라미터는
   OAuth 인가코드(1회용)와 일반 단어가 섞여 있어 의도적으로 민감 이름이 아니다.
+- **모델이 입력한 적 없는 비밀번호(2026-12-26):** 미리 채워졌거나 자동완성된 비밀번호는 `${VAR}`
+  레지스트리가 모른다. ① a11y/ai 스냅샷은 **DOM에 어느 필드가 비밀번호인지 물어서**(모든 프레임·open
+  shadow root, 트리를 뜨기 전후) 그 값을 지운다. `name`/`id`가 자격증명인 필드는 값 위치만 지우고,
+  나머지 필드의 값은 증거로 남긴다. ② axe target의 `value`·자격증명 속성은 `***`. ③ 오류 문구에 인용된
+  요소(`redact_markup` — `scrub` 안에서 동작)와 `fill("…")` 원문, 도구가 던진 예외, CLI 오류 줄을 마스킹한다.
+  ④ textarea 내용은 `analyze_page`·`generate_scenario`·dom 아웃라인·오류 미리보기에 싣지 않는다(a11y
+  스냅샷은 일반 textarea의 값을 보여 준다). ⑤ `assert_`는 `name`/`id`가 자격증명인 필드의 `actual`도 가린다.
+  ⑥ **모델이 도구 인자로 적은 비밀번호**도 파일에 남았다: 자격증명 필드의 `expected`(`secret_expectation`),
+  `assert_request`의 `url_contains`/`body_contains`(`redact_fragment`), URL에 적은 값(`navigate`·
+  `expect_url`·URL 단언)은 리포트에서 `***`, 저장 시나리오에서는 `${PASSWORD}` 같은 placeholder
+  (`export._CARRIERS`)가 된다. 같은 값은 타이핑 스텝과 같은 이름을 받으므로 환경변수만 주면 재실행된다
+  (로그인 흐름을 녹화→저장→재실행해 8/8 통과, 저장 파일·응답에 원문 없음을 확인).
+  저장 시나리오의 URL·필터 치환은 리포트 마스킹보다 좁다: `author`·`tokenizer`처럼 단어가 우연히
+  포함된 이름은 원문으로 둔다(placeholder는 재실행에 환경변수를 요구한다). 실제 키·세션 ID일 수 있는
+  `key`·`sid`·`session`은 값이 평범해도 placeholder가 된다.
+  **남은 한계:** 비밀번호도 자격증명 이름도 아닌 필드의 값은 a11y 스냅샷에 보인다 · 화면에 평문으로
+  렌더링된 값은 스크린샷에 찍힌다 · `trace.zip`은 평문 · 요청 바디/URL 마스킹은 여전히 키 이름 기반이라
+  키 없이 값만 적은 `body_contains`·본문 텍스트 단언의 기댓값은 못 알아본다.
 - **타이핑된 값 비수집(2026-10):** `snapshot(mode="dom")`과 `generate_scenario`의
   수집 JS가 `el.value`를 무조건 읽었다. `value`는 `<input type=submit value="로그인">`
   에선 **라벨**이지만 그 외 필드에선 **사용자 데이터**다 — 이미 입력돼 있던 비밀번호·
