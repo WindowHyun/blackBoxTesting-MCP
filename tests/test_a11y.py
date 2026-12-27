@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import dataclasses
+import json
+from collections import Counter
 
 import pytest
 from conftest import fixture_url
@@ -117,6 +119,39 @@ async def test_engine_failure_falls_back_instead_of_raising(session, monkeypatch
     await _go("a11y_bad.html")
     findings, engine = await a11y.audit(session.page)
     assert engine == "heuristic" and findings
+
+
+_NAMED = """
+<form>
+  <label>Name <input></label>
+  <span id=addr>Address</span><input aria-labelledby=addr>
+  <input title=Phone><input type=submit><input type=reset><input type=button value=Go>
+  <input type=image alt=Send><label for=s>Size</label><select id=s><option>S</option></select>
+</form>
+<button aria-labelledby=addr></button><button title=Close></button>
+<a href="/h"><img src=h.png alt=Home></a>
+"""
+_UNNAMED = """
+<input><input><label><select><option>S</option></select></label><textarea></textarea>
+<button></button><button></button><input type=button>
+<img src="/chart.png?token=app-made-998877"><img src="/chart.png?token=app-made-998877">
+"""
+
+
+async def test_heuristic_accepts_every_way_an_element_is_named(session, monkeypatch):
+    monkeypatch.setattr(a11y, "axe_script", lambda: None)
+    await session.page.set_content(_NAMED)
+    assert (await a11y.audit(session.page))[0] == []
+
+
+async def test_heuristic_counts_each_unnamed_element(session, monkeypatch):
+    monkeypatch.setattr(a11y, "axe_script", lambda: None)
+    await session.page.set_content(_UNNAMED)
+    kept = await a11y.A11yCollector().finish(session.page)
+    assert Counter(f["type"] for f in kept) == {
+        "control-missing-label": 4, "no-accessible-name": 3, "img-missing-alt": 2}
+    assert len({f["target"] for f in kept}) == len(kept)     # says which element
+    assert "app-made-998877" not in json.dumps(kept)         # an image address may hold a token
 
 
 # ── tool ─────────────────────────────────────────────────────────────────

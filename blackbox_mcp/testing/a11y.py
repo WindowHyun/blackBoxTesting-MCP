@@ -71,17 +71,46 @@ def engine_name() -> str:
 _HEURISTIC_JS = """
 () => {
   const out = [];
-  document.querySelectorAll('img:not([alt])').forEach(e =>
-    out.push({type: 'img-missing-alt', tag: 'img', info: (e.getAttribute('src')||'').slice(-40)}));
-  document.querySelectorAll('button, a[href]').forEach(e => {
-    const name = (e.getAttribute('aria-label') || e.textContent || '').trim();
-    if (!name) out.push({type: 'no-accessible-name', tag: e.tagName.toLowerCase()});
+  // Which element it is (tags and ids only): two alike controls are two findings.
+  const where = (e) => {
+    const path = [];
+    for (let n = e; n && n !== document.body; n = n.parentElement) {
+      if (n.id && document.querySelectorAll('#' + CSS.escape(n.id)).length === 1) {
+        path.unshift('#' + CSS.escape(n.id));
+        break;
+      }
+      const same = n.parentElement
+        ? [...n.parentElement.children].filter(c => c.tagName === n.tagName) : [n];
+      path.unshift(n.tagName.toLowerCase() +
+        (same.length > 1 ? ':nth-of-type(' + (same.indexOf(n) + 1) + ')' : ''));
+    }
+    return path.join(' > ');
+  };
+  const add = (type, e, more) => out.push(
+    {type, tag: e.tagName.toLowerCase(), target: where(e), ...more});
+  const named = (e) => e.getAttribute('aria-label') || e.getAttribute('title') ||
+    (e.getAttribute('aria-labelledby') || '').split(/\\s+/).some(
+      id => ((document.getElementById(id) || {}).textContent || '').trim());
+  // A <label> counts for its own words, not for the options of a select it wraps.
+  const labelled = (e) => [...e.labels].some(label => {
+    let words = label.textContent;
+    label.querySelectorAll('select, textarea').forEach(
+      c => { words = words.replace(c.textContent, ''); });
+    return words.trim() || label.querySelector('img[alt]:not([alt=""])');
   });
-  document.querySelectorAll('input:not([type=hidden]), select, textarea').forEach(e => {
-    const hasLabel = e.id && document.querySelector('label[for="' + e.id + '"]');
-    const aria = e.getAttribute('aria-label') || e.getAttribute('placeholder');
-    if (!hasLabel && !aria)
-      out.push({type: 'control-missing-label', tag: e.tagName.toLowerCase(), name: e.name || null});
+  // The query of an image address may hold a token: keep the path only.
+  document.querySelectorAll('img:not([alt])').forEach(e => add('img-missing-alt', e,
+    {info: (e.getAttribute('src') || '').split(/[?#]/)[0].slice(-40)}));
+  document.querySelectorAll('button, a[href], input[type=button], input[type=image]').forEach(e => {
+    const own = e.tagName === 'INPUT' ? (e.type === 'image' ? e.alt : e.value)
+      : e.textContent.trim() || e.querySelector('img[alt]:not([alt=""])');
+    if (!own && !named(e)) add('no-accessible-name', e);
+  });
+  // submit/reset/button/image inputs need no <label>: they are named by other means.
+  document.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=reset])' +
+      ':not([type=button]):not([type=image]), select, textarea').forEach(e => {
+    if (!labelled(e) && !named(e) && !e.getAttribute('placeholder'))
+      add('control-missing-label', e, {name: e.name || null});
   });
   return out.slice(0, 50);
 }
@@ -181,6 +210,7 @@ async def audit(page, *, tags: tuple[str, ...] | list[str] | None = None,
         return [], "heuristic"
     for f in raw:
         f["source"] = "heuristic"
+        f["target"] = _clean_target(f["target"])
         f["page_url"] = secrets.redact_url(url)
     return raw[:_MAX_FINDINGS], "heuristic"
 

@@ -123,6 +123,7 @@ GitHub Release 발행 또는 Actions `Release → Run workflow`).
   URL 단언(`raw.kind`가 `url_is`/`url_contains`)의 `actual`/`expected`·`raw.url`/`raw.expect_url`(`mask_step`)·`meta.target_url`·navigate `ai_reason`/오류 문구(Playwright는 대상 URL을 원문 두 번 인용).
   앱이 스스로 만든 토큰(`#access_token=`, `?token=`)은 `${VAR}` 레지스트리가 모르기 때문. **자유 텍스트(콘솔 text·dialog·`ai_reason` 나머지)는 이름 기반으로 건드리지 않는다**(증거 가치). 리포트에 URL을 싣는 새 필드는 `url_field` 경유.
   `code` 파라미터는 의도적으로 민감 이름이 아니다. 실시간 `get_network_errors`/`list_tabs`는 `scrub`만(모델에겐 실제 URL이 필요).
+  `analyze_page`의 링크·`snapshot`의 `/url:`도 같다(2026-12-27 사용자 결정 — 이름 기반으로 가리지 않는다).
 - **스텝 증거는 버퍼 항목의 `__dict__`** — `scrub_record`는 복사본을 고친다. 제자리 마스킹은 실시간 읽기
   도구의 답을 `***`로 바꾼다(이벤트가 스텝 안에 들어오는 빠른 환경에서만 재현).
 - **Windows 리다이렉트 stdout은 코드 페이지** — CLI `main`이 `errors="replace"`를 건다(서버 stdout은 MCP SDK
