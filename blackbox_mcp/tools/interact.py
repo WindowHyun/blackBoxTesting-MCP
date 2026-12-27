@@ -142,7 +142,7 @@ async def interact(action: str, selector: str, value: str | None = None) -> dict
     # for the actions that actually WRITE a credential into a field.
     sensitive = is_sensitive_name(selector) or is_sensitive_name(action)
     # press with a single character types it; a key name ("Enter") does not.
-    writes = action in ("type", "type_keys") or (
+    writes = action in ("type", "type_keys", "select") or (
         action == "press" and len(value_resolved or "") == 1)
     if not sensitive and writes:
         sensitive = (await _is_credential_field(locator)

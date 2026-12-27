@@ -69,8 +69,11 @@ def engine_name() -> str:
 
 
 _HEURISTIC_JS = """
-() => {
+(scope) => {
   const out = [];
+  const roots = scope ? [...document.querySelectorAll(scope)] : null;
+  const all = (css) => [...document.querySelectorAll(css)].filter(
+    e => !roots || roots.some(r => r.contains(e)));
   // Which element it is (tags and ids only): two alike controls are two findings.
   const where = (e) => {
     const path = [];
@@ -99,15 +102,15 @@ _HEURISTIC_JS = """
     return words.trim() || label.querySelector('img[alt]:not([alt=""])');
   });
   // The query of an image address may hold a token: keep the path only.
-  document.querySelectorAll('img:not([alt])').forEach(e => add('img-missing-alt', e,
+  all('img:not([alt])').forEach(e => add('img-missing-alt', e,
     {info: (e.getAttribute('src') || '').split(/[?#]/)[0].slice(-40)}));
-  document.querySelectorAll('button, a[href], input[type=button], input[type=image]').forEach(e => {
+  all('button, a[href], input[type=button], input[type=image]').forEach(e => {
     const own = e.tagName === 'INPUT' ? (e.type === 'image' ? e.alt : e.value)
       : e.textContent.trim() || e.querySelector('img[alt]:not([alt=""])');
     if (!own && !named(e)) add('no-accessible-name', e);
   });
   // submit/reset/button/image inputs need no <label>: they are named by other means.
-  document.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=reset])' +
+  all('input:not([type=hidden]):not([type=submit]):not([type=reset])' +
       ':not([type=button]):not([type=image]), select, textarea').forEach(e => {
     if (!labelled(e) && !named(e) && !e.getAttribute('placeholder'))
       add('control-missing-label', e, {name: e.name || null});
@@ -205,7 +208,7 @@ async def audit(page, *, tags: tuple[str, ...] | list[str] | None = None,
         except Exception:
             pass                           # fall through to the heuristic
     try:
-        raw = await page.evaluate(_HEURISTIC_JS)
+        raw = await page.evaluate(_HEURISTIC_JS, selector)
     except Exception:
         return [], "heuristic"
     for f in raw:

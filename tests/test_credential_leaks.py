@@ -289,6 +289,21 @@ async def test_a_key_pressed_into_a_credential_field(session, key, saved, shown)
     assert recorder.steps()[0]["raw"]["value"] == shown
 
 
+@pytest.mark.parametrize("name, saved, shown", [
+    ("api_key", "${SECRET}", "***"),
+    ("author", "opt-value-9931", "opt-value-9931"),
+])
+async def test_an_option_picked_in_a_credential_select_is_not_saved(session, name, saved, shown):
+    await session.page.set_content(
+        f"<select id=k name={name}><option value=''>Choose</option>"
+        "<option value='opt-value-9931'>Production</option></select>")
+    await recorder.run_and_record("interact", interact, (), {
+        "action": "select", "selector": "css=#k", "value": "opt-value-9931"})
+    assert recorder.scenario_steps(include_failed=True)[0][0]["value"] == saved
+    assert recorder.steps()[0]["raw"]["value"] == shown
+    assert await session.page.locator("#k").input_value() == "opt-value-9931"
+
+
 async def test_typing_into_an_author_field_is_saved_as_typed(session):
     """ "auth" inside "author" must not make the replay demand a variable."""
     await session.page.set_content("<input id=k name=author>")

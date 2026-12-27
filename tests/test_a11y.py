@@ -154,6 +154,23 @@ async def test_heuristic_counts_each_unnamed_element(session, monkeypatch):
     assert "app-made-998877" not in json.dumps(kept)         # an image address may hold a token
 
 
+async def test_heuristic_stays_inside_the_selector(session, monkeypatch):
+    monkeypatch.setattr(a11y, "axe_script", lambda: None)
+    await session.page.set_content(
+        "<input name=outside><section class=part><input name=inside></section>"
+        "<input class=part name=itself>")
+    found, _ = await a11y.audit(session.page, selector=".part")
+    assert [f["name"] for f in found] == ["inside", "itself"]
+
+
+@pytest.mark.parametrize("selector", ["#nothing-here", "text=Save"])
+async def test_a_selector_that_matches_nothing_is_an_error(session, selector):
+    """It used to fail inside axe and come back as a whole-page heuristic audit."""
+    await _go("a11y_bad.html")
+    out = await a11y_tool.check_accessibility(selector=selector)
+    assert out["ok"] is False and "selector" in out["error"]
+
+
 # ── tool ─────────────────────────────────────────────────────────────────
 @needs_axe
 async def test_check_accessibility_tool(session):

@@ -13,17 +13,21 @@ from ..testing import a11y
 from ._registry import tool
 
 _IMPACTS = ("critical", "serious", "moderate", "minor")
+_MATCHES_JS = "s => { try { return !!document.querySelector(s) } catch (e) { return false } }"
 
 
 @tool(description="Audit the current page for accessibility defects (WCAG 2.x via axe-core "
                   "when installed: contrast, form labels, image alt, link/button names, "
-                  "ARIA…). selector scopes the audit to part of the page; tags overrides "
+                  "ARIA…). selector (CSS) scopes the audit to part of the page; tags overrides "
                   "the rule set (e.g. ['wcag2a','wcag2aa','best-practice']). Returns "
                   "findings worst-first with impact, rule id, target element and a help "
                   "URL. Findings are informational — they never fail a test by themselves.")
 async def check_accessibility(selector: str | None = None,
                               tags: list[str] | None = None) -> dict:
     session = await get_session()
+    # axe throws on such a selector and the audit would fall back to another scope.
+    if selector and not await session.page.evaluate(_MATCHES_JS, selector):
+        return {"ok": False, "error": f"selector '{selector}'에 맞는 요소가 없습니다 (CSS 선택자만 됩니다)."}
     findings, engine = await a11y.audit(session.page, tags=tags, selector=selector)
     by_impact = {k: sum(1 for f in findings if f.get("impact") == k) for k in _IMPACTS}
     out: dict = {"ok": True, "engine": engine, "url": session.page.url,
