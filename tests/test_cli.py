@@ -1,6 +1,7 @@
 """CLI runner (CI entrypoint) — exit codes, reports, JUnit, doctor."""
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import functools
 import json
@@ -171,3 +172,24 @@ def test_share_session_is_refused_with_parallel(tmp_path, monkeypatch, capsys,
 
     assert code == cli.EXIT_ERROR
     assert "--share-session is not supported" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("owned", [True, False])
+def test_isolating_a_real_browser_says_that_nothing_was_wiped(monkeypatch, capsys, owned):
+    """CDP and saved-profile modes are never wiped: the suite must not look isolated."""
+    class Session:
+        def _owns_context(self):
+            return owned
+
+        async def clear_emulation(self):
+            pass
+
+        async def reset(self):
+            pass
+
+    async def get_session():
+        return Session()
+
+    monkeypatch.setattr("blackbox_mcp.browser.session.get_session", get_session)
+    asyncio.run(cli._isolate())
+    assert ("carry over" in capsys.readouterr().err) is (not owned)

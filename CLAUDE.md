@@ -133,6 +133,7 @@ GitHub Release 발행 또는 Actions `Release → Run workflow`).
 - flaky 이력 키는 `report._step_key`(index+action+대상 지문) — index만 쓰면 스텝 삽입 시 이웃 스텝의 이력이 합쳐진다. 지문엔 **값(value/expected)을 넣지 않는다**.
 - **`trace.zip`(`trace_on_failure`)에는 입력값이 평문**으로 남는다 — 리포트 마스킹이 닿지 않는다. 공유 전 주의.
 - 시나리오 사이 격리(`cli._isolate`)는 `clear_emulation()` → `reset()` 순서 — `reset()`만 하면 `set_viewport`가 다음 시나리오로 샌다.
+  실브라우저(CDP/영구 프로필)는 지우지 않으므로 경고를 찍는다.
   저장소 누수 테스트는 `file://`이 아니라 HTTP 서버로(`file://` localStorage는 직전 이동의 쓰기가 안 보일 수 있다).
 - CI 레인(`.github/workflows/ci.yml`): lint(ruff·mypy) · unit(3 OS, 브라우저 없음) · browser(3 OS, 실 Chromium). browser의 Windows/macOS는 `experimental: true`(`continue-on-error`) — green 이력이 쌓이면 matrix에서 false로 올려 게이트화. 로컬에서 검증 불가(워크플로 YAML 문법만 확인됨).
 - 린트 게이트: `ruff check blackbox_mcp`·`mypy blackbox_mcp` 둘 다 CI 차단(현재 clean). 세션의 Playwright 속성은 `Any`로 타입(옵셔널-init — 생존은 `is_alive()`가 런타임 보장). mypy 메이저는 pyproject에서 `<2` 캡.

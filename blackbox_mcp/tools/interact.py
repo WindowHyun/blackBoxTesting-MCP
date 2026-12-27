@@ -141,7 +141,10 @@ async def interact(action: str, selector: str, value: str | None = None) -> dict
     # Name-based signal first (free), then ask the element itself — but only
     # for the actions that actually WRITE a credential into a field.
     sensitive = is_sensitive_name(selector) or is_sensitive_name(action)
-    if not sensitive and action in ("type", "type_keys"):
+    # press with a single character types it; a key name ("Enter") does not.
+    writes = action in ("type", "type_keys") or (
+        action == "press" and len(value_resolved or "") == 1)
+    if not sensitive and writes:
         sensitive = (await _is_credential_field(locator)
                      or await _named_like_credential(locator))
     value_shown = _display_value(selector, action, value_resolved,

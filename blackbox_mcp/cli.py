@@ -83,6 +83,9 @@ async def _isolate() -> None:
 
     try:
         session = await get_session()
+        if not session._owns_context():
+            print("  warn: a real browser (CDP / saved profile) is not wiped between "
+                  "scenarios — cookies/storage carry over", file=sys.stderr)
         # Device/viewport emulation deliberately survives reset(), so a
         # set_viewport step would otherwise carry into the next scenario.
         await session.clear_emulation()

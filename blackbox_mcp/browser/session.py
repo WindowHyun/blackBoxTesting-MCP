@@ -127,6 +127,9 @@ class BrowserSession:
         # viewport size). Re-applied by _new_context so reset_session keeps the
         # emulation — it is configuration (like the proxy), not page state.
         self._emulation: dict = {}
+        # Real-browser modes keep their own window: its size before set_viewport,
+        # so reset can give it back.
+        self._window_sizes: dict = {}
         # Current iframe context for CT-09 as a chain (outer → inner); empty ==
         # main page. A list, not a single selector: nested iframes are only
         # reachable by chaining frame_locator() calls — no selector string can
@@ -258,6 +261,10 @@ class BrowserSession:
                 pages = list(self._context.pages)
             else:
                 pages = [self.page]
+                if self.page not in self._window_sizes:
+                    self._window_sizes[self.page] = self.page.viewport_size or (
+                        await self.page.evaluate(
+                            "() => ({width: innerWidth, height: innerHeight})"))
             for pg in pages:
                 await pg.set_viewport_size(size)
 
@@ -286,6 +293,10 @@ class BrowserSession:
             had_device = any(k != "viewport" for k in self._emulation)
             self._emulation = {}
             if not self._owns_context():
+                for pg, size in self._window_sizes.items():
+                    if not pg.is_closed():
+                        await pg.set_viewport_size(size)
+                self._window_sizes.clear()
                 return
             if had_device:
                 state = await self._context.storage_state()

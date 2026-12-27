@@ -263,6 +263,18 @@ async def test_typing_into_a_field_named_like_a_credential_is_never_saved(sessio
     assert "${" in steps[0]["value"]
 
 
+@pytest.mark.parametrize("key, saved, shown", [
+    ("Q", "${SECRET}", "***"),        # one character is typed into the field
+    ("Tab", "Tab", "Tab"),            # a named key is not
+])
+async def test_a_key_pressed_into_a_credential_field(session, key, saved, shown):
+    await session.page.set_content("<input id=k name=api_key>")
+    await recorder.run_and_record("interact", interact, (), {
+        "action": "press", "selector": "css=#k", "value": key})
+    assert recorder.scenario_steps(include_failed=True)[0][0]["value"] == saved
+    assert recorder.steps()[0]["raw"]["value"] == shown
+
+
 async def test_typing_into_an_author_field_is_saved_as_typed(session):
     """ "auth" inside "author" must not make the replay demand a variable."""
     await session.page.set_content("<input id=k name=author>")

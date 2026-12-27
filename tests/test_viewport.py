@@ -135,6 +135,18 @@ async def test_device_is_rejected_for_real_browser_modes(page, monkeypatch):
     assert (await set_viewport(700, 500))["ok"]            # plain resize still works
 
 
+async def test_reset_gives_a_real_browser_window_its_size_back(page, monkeypatch):
+    """CDP and saved-profile modes keep their own window: a resize there must
+    still be undone by reset."""
+    monkeypatch.setattr(page, "_owns_context", lambda: False)     # their branch
+    size = "[innerWidth, innerHeight]"
+    before = await page.page.evaluate(size)
+    await set_viewport(390, 700)
+    await set_viewport(480, 800)          # go back to the first size, not the last
+    assert (await set_viewport(reset=True))["ok"]
+    assert await page.page.evaluate(size) == before
+
+
 # ── scenario runner / schema / exporter ──────────────────────────────────
 async def test_runner_executes_viewport_steps(session):
     steps = [
