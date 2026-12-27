@@ -20,7 +20,7 @@ import json
 from urllib.parse import unquote_plus
 
 from ..browser import get_session
-from ..testing.secrets import redact_body, redact_url
+from ..testing.secrets import redact_body, redact_fragment, redact_url
 from ._registry import tool
 
 _SCOPES = ("action", "all")
@@ -88,8 +88,9 @@ async def assert_request(url_contains: str, method: str | None = None,
                          status: int | None = None, body_contains: str | None = None,
                          count: int | None = None, scope: str = "action",
                          timeout_ms: int = 0) -> dict:
-    base = {"url_contains": url_contains, "method": method, "status": status,
-            "body_contains": body_contains, "count": count, "scope": scope}
+    # Echoed back and recorded: the filters themselves may hold a password.
+    base = {"url_contains": redact_fragment(url_contains), "method": method, "status": status,
+            "body_contains": redact_fragment(body_contains), "count": count, "scope": scope}
     if scope not in _SCOPES:
         return {**base, "passed": False, "actual": f"unknown scope; expected {list(_SCOPES)}"}
     try:

@@ -129,6 +129,23 @@ def _placeholder_for(literal: str, selector: str) -> str:
     return "${" + name + "}"
 
 
+def _with_placeholders(fragment: str) -> str:
+    """A url/body filter with its credential values turned into ${VAR}s."""
+    def swap(m):
+        quote, name, sep, val = m.groups()
+        q = val[0] if val[:1] in ('"', "'") else ""
+        literal = val[len(q):len(val) - len(q)]
+        if not (literal and secrets.is_sensitive_name(name)) or _VAR.search(literal):
+            return m.group(0)
+        return f"{quote}{name}{quote}{sep}{q}{_placeholder_for(literal, name)}{q}"
+
+    head, mark, query = fragment.partition("?")     # "http:" would swallow the query
+    out = secrets.KV_PAIR.sub(swap, head) + mark + secrets.KV_PAIR.sub(swap, query)
+    if secrets.has_literal_credential(out):         # a shape the pairs do not cover
+        return _placeholder_for(fragment, "request_filter")
+    return out
+
+
 def build_step(tool_name: str, bound: dict[str, Any], *,
                sensitive: bool = False) -> tuple[dict | None, str | None]:
     """One recorded call → ``(step, None)`` or ``(None, reason)`` if not exportable.
@@ -154,6 +171,19 @@ def build_step(tool_name: str, bound: dict[str, Any], *,
         if (isinstance(val, str) and writes and not _VAR.search(val)
                 and (sensitive or secrets.is_sensitive_name(str(step.get("selector", ""))))):
             step["value"] = _placeholder_for(val, str(step.get("selector", "")))
+
+    if tool_name == "assert_" and secrets.secret_expectation(step, sensitive):
+        # "value_is" compares the whole string; "attribute" is "name=value".
+        expected = str(step.get("expected", ""))
+        name, sep, literal = (expected.partition("=") if step.get("kind") == "attribute"
+                              else ("", "", expected))
+        if literal and not _VAR.search(literal):
+            step["expected"] = name + sep + _placeholder_for(literal, str(step.get("target", "")))
+
+    if tool_name == "assert_request":
+        for key in ("url_contains", "body_contains"):
+            if isinstance(step.get(key), str) and secrets.has_literal_credential(step[key]):
+                step[key] = _with_placeholders(step[key])
 
     # Values the run already resolved from ${VAR} (URLs/tokens that leaked into a
     # literal) go back to their placeholder. Nothing else is rewritten: the step

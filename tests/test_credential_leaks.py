@@ -19,13 +19,14 @@ import pytest
 
 from blackbox_mcp import cli
 from blackbox_mcp.config import CONFIG
-from blackbox_mcp.testing import a11y, export, report, runner, secrets
+from blackbox_mcp.testing import a11y, export, recorder, report, runner, secrets
 from blackbox_mcp.tools import _registry
 from blackbox_mcp.tools.a11y import check_accessibility
 from blackbox_mcp.tools.analyze import analyze_page
 from blackbox_mcp.tools.assertion import assert_
 from blackbox_mcp.tools.generate import generate_scenario
 from blackbox_mcp.tools.interact import interact
+from blackbox_mcp.tools.request import assert_request
 from blackbox_mcp.tools.snapshot import snapshot
 
 SECRET = "Zq7-never-shown"
@@ -244,6 +245,115 @@ async def test_an_assertion_still_shows_an_ordinary_value(session):
     await session.page.set_content("<input id=f name=city value=Busan>")
     result = await assert_(kind="value_is", target="css=#f", expected="Seoul")
     assert result["actual"] == "Busan"
+
+
+# An assertion carries its expected value, and on a password field that value IS
+# the password (or a guess at it).
+_PW_PAGE = "<meta charset=utf-8><input id=f type=password>"
+_EXPECTATIONS = [("value_is", "Expected-Literal-7"), ("attribute", "value=Expected-Literal-7")]
+
+
+@pytest.mark.parametrize("kind, expected", _EXPECTATIONS)
+async def test_a_password_expectation_is_masked_in_the_report(session, tmp_path, monkeypatch,
+                                                              kind, expected):
+    monkeypatch.setattr(report, "CONFIG",
+                        type(CONFIG)(**{**vars(CONFIG), "report_dir": tmp_path}))
+    page = tmp_path / "pw.html"
+    page.write_text(_PW_PAGE, encoding="utf-8")
+    result = await runner.run([
+        {"action": "navigate", "url": page.as_uri()},
+        {"action": "assert", "kind": kind, "target": "#f", "expected": expected},
+    ], name="leak")
+    files = report.save(result, formats="all")
+    saved = "".join(p.read_text(encoding="utf-8") for p in map(type(tmp_path), files.values()))
+    assert result["summary"]["failed"] == 1
+    assert "Expected-Literal-7" not in saved + json.dumps(result, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("kind, expected", _EXPECTATIONS)
+def test_a_recorded_password_expectation_is_exported_as_a_placeholder(kind, expected):
+    step, _ = export.build_step("assert_", {"kind": kind, "target": "#f", "expected": expected},
+                                sensitive=True)
+    assert "Expected-Literal-7" not in step["expected"] and "${" in step["expected"]
+    if kind == "attribute":
+        assert step["expected"].startswith("value=${")
+
+
+async def test_the_recorder_flow_keeps_a_password_expectation_out_of_both_files(
+        session, tmp_path, monkeypatch):
+    await session.page.set_content(_PW_PAGE)
+    for kind, expected in _EXPECTATIONS:
+        await recorder.run_and_record(
+            "assert_", assert_, (), {"kind": kind, "target": "#f", "expected": expected})
+    steps, _ = recorder.scenario_steps(include_failed=True)
+    records = recorder.steps()
+    assert len(steps) == 2 and len(records) == 2
+    assert "Expected-Literal-7" not in json.dumps([steps, records], ensure_ascii=False)
+
+
+@pytest.mark.parametrize("step", [
+    {"kind": "value_is", "target": "#city", "expected": "Busan"},
+    {"kind": "attribute", "target": "#f", "expected": "type=password"},
+    {"kind": "text_equals", "target": "#password-help", "expected": "8 characters or more"},
+])
+def test_ordinary_expectations_stay_readable(step):
+    assert secrets.mask_step(step)["expected"] == step["expected"]
+    exported, _ = export.build_step("assert_", step)
+    assert exported["expected"] == step["expected"]
+
+
+# assert_request's filters are written down as well, and a login assertion
+# naturally carries the password it expects (or must not see).
+_REQUEST_FILTERS = [
+    ("body_contains", '"password":"Expected-Literal-7"'),
+    ("body_contains", "user=a&pw=Expected-Literal-7"),
+    ("url_contains", "password=Expected-Literal-7"),
+    ("url_contains", "http://h/login?password=Expected-Literal-7"),
+]
+
+
+@pytest.mark.parametrize("key, fragment", _REQUEST_FILTERS)
+def test_a_password_in_a_request_filter_is_masked_and_exported_as_a_placeholder(key, fragment):
+    call = {"url_contains": "/login", key: fragment}
+    assert "Expected-Literal-7" not in secrets.mask_step(call)[key]
+    step, _ = export.build_step("assert_request", call)
+    assert "Expected-Literal-7" not in step[key] and "${" in step[key]
+
+
+@pytest.mark.parametrize("key, fragment", [
+    ("body_contains", '"qty":2'),
+    ("body_contains", '"password":"${PASSWORD}"'),
+    ("body_contains", "password="),
+    ("url_contains", "/api/orders?page=2"),
+])
+def test_ordinary_request_filters_are_written_as_given(key, fragment):
+    call = {"url_contains": "/login", key: fragment}
+    assert secrets.mask_step(call)[key] == fragment
+    step, _ = export.build_step("assert_request", call)
+    assert step[key] == fragment
+
+
+def test_the_exported_placeholder_is_the_one_the_typed_password_got():
+    """One env var replays both the typing and the request check."""
+    export.reset()
+    typed, _ = export.build_step("interact", {"action": "type", "selector": "#password",
+                                              "value": "Expected-Literal-7"}, sensitive=True)
+    asserted, _ = export.build_step("assert_request", {
+        "url_contains": "/login", "body_contains": '"password":"Expected-Literal-7"'})
+    assert typed["value"] == "${PASSWORD}"
+    assert asserted["body_contains"] == '"password":"${PASSWORD}"'
+
+
+async def test_a_request_assertion_does_not_echo_the_password(session, tmp_path, monkeypatch):
+    monkeypatch.setattr(report, "CONFIG",
+                        type(CONFIG)(**{**vars(CONFIG), "report_dir": tmp_path}))
+    filters = {"url_contains": "password=Expected-Literal-7",
+               "body_contains": '"password":"Expected-Literal-7"'}
+    reply = await assert_request(**filters)
+    result = await runner.run([{"action": "assert_request", **filters}], name="leak")
+    files = report.save(result, formats="all")
+    saved = "".join(p.read_text(encoding="utf-8") for p in map(type(tmp_path), files.values()))
+    assert "Expected-Literal-7" not in json.dumps([reply, result], ensure_ascii=False) + saved
 
 
 async def test_saved_report_of_a_failed_step_holds_no_password(session, short_timeout,

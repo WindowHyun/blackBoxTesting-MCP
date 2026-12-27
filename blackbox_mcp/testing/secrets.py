@@ -7,6 +7,7 @@ derived strings (URLs, error messages) via :func:`scrub`.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -233,6 +234,23 @@ def scrub_record(record: dict) -> dict:
     return record
 
 
+def secret_expectation(step: dict, sensitive: bool = False) -> bool:
+    """True when an assertion step's ``expected`` holds a credential: it compares
+    the value of a credential field, so it is that credential (or a guess at it).
+
+    ``sensitive`` is the runtime's verdict about the element; the names alone
+    decide when the element was never found."""
+    kind, expected = step.get("kind"), str(step.get("expected") or "")
+    target = str(step.get("target", ""))
+    if kind == "value_is":
+        return sensitive or is_sensitive_name(target)
+    if kind == "attribute" and "=" in expected:          # "name" alone holds no value
+        name = expected.partition("=")[0].strip()
+        return (sensitive or is_sensitive_name(name)
+                or (name.lower() == "value" and is_sensitive_name(target)))
+    return False
+
+
 def mask_step(step: dict, *, sensitive_value: bool = False) -> dict:
     """Return a copy of a step with sensitive values masked for reporting.
 
@@ -253,6 +271,11 @@ def mask_step(step: dict, *, sensitive_value: bool = False) -> dict:
     if "value" in out and (sensitive_value
                            or is_sensitive_name(str(out.get("selector", "")))):
         out["value"] = mask_value(str(out["value"]))
+    for key in ("url_contains", "body_contains"):    # assert_request's filters
+        if key in out:
+            out[key] = redact_fragment(out[key])
+    if out.get("expected") and secret_expectation(out, sensitive_value):
+        out["expected"] = mask_value(str(out["expected"]))
     return out
 
 
@@ -453,6 +476,31 @@ def _redact_text(text: str) -> str:
         lambda m: f"<{m.group(1)}{m.group(2)}>{_MASK}</{m.group(1)}>"
         if is_sensitive_name(m.group(1)) and m.group(3).strip() else m.group(0), text)
     return _KV.sub(_kv_sub, text)
+
+
+KV_PAIR = _KV      # export swaps a pair's value for a placeholder
+
+
+def has_literal_credential(text: str) -> bool:
+    """True when a URL or request-body fragment carries a credential value in
+    clear. ``${VAR}`` placeholders and empty values do not count."""
+    bare = _VAR.sub("", text)
+    try:
+        doc = json.loads(bare)
+    except (ValueError, TypeError):
+        return _redact_text(redact_url(bare)) != bare
+    return _redact_json(doc) != doc
+
+
+def redact_fragment(text):
+    """An assert_request filter as it may be written down: exactly as given
+    unless it carries a literal credential value."""
+    if not isinstance(text, str) or not text or not has_literal_credential(text):
+        return text
+    try:
+        return json.dumps(_redact_json(json.loads(text)), ensure_ascii=False)
+    except (ValueError, TypeError):
+        return _redact_text(redact_url(text))
 
 
 def redact_body(body: str | None, limit: int = _BODY_MAX_SHOWN) -> str | None:

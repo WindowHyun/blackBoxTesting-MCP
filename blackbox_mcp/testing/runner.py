@@ -206,7 +206,7 @@ async def _dispatch_resolved(step: dict) -> dict:
                             step.get("timeout_ms") or 0)
         # res["expected"] is already masked for a credential field's value_is.
         out.update(expected=res.get("expected") or step["kind"], actual=res.get("actual"),
-                   passed=bool(res.get("passed")))
+                   passed=bool(res.get("passed")), sensitive=bool(res.get("sensitive")))
         out["ai_reason"] = f"{step['kind']} {'held' if res.get('passed') else 'did not hold'}"
         if not res.get("passed"):
             out["ai_suggestion"] = f"expected {step['kind']} on '{step['target']}' — verify the target"
@@ -216,7 +216,8 @@ async def _dispatch_resolved(step: dict) -> dict:
             step["url_contains"], step.get("method"), step.get("status"),
             step.get("body_contains"), step.get("count"), step.get("scope", "action"),
             step.get("timeout_ms") or 0)
-        want = " ".join(str(x) for x in (step.get("method"), step["url_contains"]) if x)
+        want = " ".join(str(x) for x in (step.get("method"),
+                                         secrets.redact_fragment(step["url_contains"])) if x)
         # body_contains/URLs can carry resolved secrets: show the redacted forms
         out.update(expected=secrets.redact_url(want), actual=res.get("actual"),
                    passed=bool(res.get("passed")))

@@ -115,7 +115,9 @@ async def _element_check(root, kind: str, target: str, expected) -> tuple[bool, 
                 shown = mask_value(got) if secret else got
             if not sep:                                   # presence only
                 return got is not None, shown, secret and got is not None
-            return got == want, shown, secret and got is not None
+            # Secret even when the attribute is absent: the EXPECTED text is
+            # what must not be written down then.
+            return got == want, shown, secret
     except Exception as e:  # not an input / not checkable / detached mid-probe
         return False, f"검사 불가: {_first_line(e)}", False
     return False, f"unhandled kind {kind}", False   # pragma: no cover

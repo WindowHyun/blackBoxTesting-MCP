@@ -12,7 +12,7 @@ import time
 from datetime import datetime
 
 from . import a11y, export, report, secrets
-from .secrets import redact_url, url_field
+from .secrets import redact_fragment, redact_url, url_field
 
 # Tools whose calls become report steps. (snapshot/get_* are observational reads
 # and intentionally excluded so they don't add noise to the report.)
@@ -140,7 +140,8 @@ def _interpret(name: str, kwargs: dict, result, exc: Exception | None):
     if name == "assert_request":
         r = result or {}
         ok = bool(r.get("passed"))
-        want = " ".join(str(x) for x in (kwargs.get("method"), kwargs.get("url_contains")) if x)
+        want = " ".join(str(x) for x in (kwargs.get("method"),
+                                         redact_fragment(kwargs.get("url_contains"))) if x)
         return (redact_url(want), r.get("actual"), ok, None,
                 f"request {'sent' if ok else 'not as expected'}",
                 None if ok else (r.get("hint") or "url_contains/method/status/scope 확인"))
