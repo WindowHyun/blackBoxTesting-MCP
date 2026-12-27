@@ -43,9 +43,9 @@ ui-blackbox-mcp = "blackbox_mcp.server:main"
 ui-blackbox = "blackbox_mcp.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/WindowHyun/blackBoxTesting-MCP"
-Repository = "https://github.com/WindowHyun/blackBoxTesting-MCP"
-Issues = "https://github.com/WindowHyun/blackBoxTesting-MCP/issues"
+Homepage = "https://github.com/Freedobby-0321/blackBoxTesting-MCP"
+Repository = "https://github.com/Freedobby-0321/blackBoxTesting-MCP"
+Issues = "https://github.com/Freedobby-0321/blackBoxTesting-MCP/issues"
 
 [tool.hatch.version]
 path = "blackbox_mcp/__init__.py"

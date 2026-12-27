@@ -62,11 +62,11 @@ pip install ui-blackbox-mcp
 
 Chromium은 서버 첫 실행 때 자동 설치된다(또는 `playwright install chromium` 1회).
 아직 배포 안 된 최신 개발판을 쓰려면 패키지명 대신
-`git+https://github.com/WindowHyun/blackBoxTesting-MCP.git`를 넣으면 된다.
+`git+https://github.com/Freedobby-0321/blackBoxTesting-MCP.git`를 넣으면 된다.
 
 **방법 B — 클론해서(개발용):**
 ```bash
-git clone https://github.com/WindowHyun/blackBoxTesting-MCP.git
+git clone https://github.com/Freedobby-0321/blackBoxTesting-MCP.git
 cd blackBoxTesting-MCP
 
 python -m venv .venv

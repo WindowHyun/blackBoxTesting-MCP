@@ -62,12 +62,12 @@ pip install ui-blackbox-mcp
 
 Chromium auto-installs on the server's first run (or run `playwright install
 chromium` once). To run the latest unreleased code instead, swap the package
-name for `git+https://github.com/WindowHyun/blackBoxTesting-MCP.git`
+name for `git+https://github.com/Freedobby-0321/blackBoxTesting-MCP.git`
 (e.g. `uvx --from git+… ui-blackbox-mcp`).
 
 **Option B — from a clone (development):**
 ```bash
-git clone https://github.com/WindowHyun/blackBoxTesting-MCP.git
+git clone https://github.com/Freedobby-0321/blackBoxTesting-MCP.git
 cd blackBoxTesting-MCP
 
 python -m venv .venv

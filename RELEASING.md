@@ -16,7 +16,7 @@ trusted publisher 등록(최초 1회)은 완료 상태라, 이후 릴리스는 �
 1. https://pypi.org 계정 생성(2FA 필수).
 2. PyPI → **Publishing** → *Add a new pending publisher*:
    - PyPI Project Name: `ui-blackbox-mcp`
-   - Owner: `WindowHyun` / Repository: `blackBoxTesting-MCP`
+   - Owner: `Freedobby-0321` / Repository: `blackBoxTesting-MCP`
    - Workflow name: `release.yml` / Environment name: `pypi`
 
 이후 매 릴리스:
