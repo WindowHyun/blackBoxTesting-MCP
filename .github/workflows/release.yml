@@ -31,7 +31,7 @@ jobs:
       # The wheel must boot: install it clean and register the tool set.
       - run: |
           pip install dist/*.whl
-          python -c "from mcp.server.fastmcp import FastMCP; from blackbox_mcp.tools import register_all; n = register_all(FastMCP('probe')); assert n >= 25, n; print(n, 'tools OK')"
+          python -c "from mcp.server.fastmcp import FastMCP; from blackbox_mcp.tools import register_all; n = register_all(FastMCP('probe')); assert n >= 37, n; print(n, 'tools OK')"
       - uses: actions/upload-artifact@v4
         with:
           name: dist
