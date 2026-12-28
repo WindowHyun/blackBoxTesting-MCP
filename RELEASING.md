@@ -19,6 +19,11 @@ trusted publisher 등록(최초 1회)은 완료 상태라, 이후 릴리스는 �
    - Owner: `Freedobby-0321` / Repository: `blackBoxTesting-MCP`
    - Workflow name: `release.yml` / Environment name: `pypi`
 
+> **GitHub 계정 이름을 바꾼 뒤(`WindowHyun` → `Freedobby-0321`)에는 다시 등록한다.**
+> PyPI는 등록된 Owner 이름과 토큰의 이름이 다르면 `invalid-publisher`로 게시를 거절한다.
+> 프로젝트 **Manage → Publishing**에서 위 값으로 publisher를 추가하고, 옛 이름 항목은 지운다.
+> (이미 있는 프로젝트이므로 *pending publisher*가 아니라 프로젝트 설정에서 추가한다.)
+
 이후 매 릴리스:
 1. `blackbox_mcp/__init__.py`의 `__version__` 올리고 커밋.
 2. 태그 + GitHub Release 발행:
@@ -27,7 +32,7 @@ trusted publisher 등록(최초 1회)은 완료 상태라, 이후 릴리스는 �
    gh release create v0.1.0 --generate-notes   # 또는 GitHub UI에서 Release 생성
    ```
 3. `.github/workflows/release.yml`이 빌드 → `twine check` → **휠 부팅 검증**
-   (설치 후 25개 도구 등록 assert) → OIDC로 PyPI 게시까지 자동 수행한다.
+   (설치 후 37개 도구 등록 assert) → OIDC로 PyPI 게시까지 자동 수행한다.
    토큰/시크릿 저장이 전혀 없다.
 
 ## 경로 B — 로컬에서 twine 업로드 (튜토리얼 방식)
