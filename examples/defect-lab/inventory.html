@@ -29,7 +29,7 @@
 <script>
 const P = profile();
 let items = PRODUCTS.slice();
-let cart = Number(qs("items", 0));
+let cart = qs("items", "").split(",").filter(Boolean);  // product ids, in add order
 
 function render() {
   const list = document.getElementById("list");
@@ -52,12 +52,12 @@ function render() {
 }
 
 function addToCart(id) {
-  cart += 1;
+  cart.push(id);
   // D-4: the item is added, but the badge is never refreshed — the classic
   // "state changed, UI didn't" defect.
   if (P.badgeNoUpdate) return;
   const badge = document.getElementById("cart_badge");
-  badge.textContent = String(cart);
+  badge.textContent = String(cart.length);
   badge.hidden = false;
 }
 
@@ -78,7 +78,7 @@ document.getElementById("sort").addEventListener("change", (e) => {
 
 document.getElementById("cart_link").addEventListener("click", (e) => {
   e.preventDefault();
-  location.href = carry("cart.html", { items: cart });
+  location.href = carry("cart.html", { items: cart.join(",") });
 });
 
 function boot() {

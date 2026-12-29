@@ -71,6 +71,35 @@ async def test_standard_user_is_clean(session, lab_env, monkeypatch):
     assert js == [], f"baseline should be console-clean: {js}"
 
 
+@pytest.mark.parametrize("user", ["standard_user", "problem_user"])
+async def test_cart_lists_the_products_that_were_added(session, lab_env, user):
+    """The cart must show WHAT was added, not just how many. It once carried
+    only a count and listed the first N products, on every profile, while the
+    scenario stayed green because it adds the first two. So add later ones,
+    and check that a second visit keeps the earlier pick."""
+    def click(selector):
+        return {"action": "interact", "type": "click", "selector": selector}
+
+    def cart_has(count, *names):
+        return [{"action": "assert", "kind": "count", "target": ".cart_item",
+                 "expected": str(count)}] + [
+            {"action": "assert", "kind": "text_visible", "target": n} for n in names]
+
+    steps = [
+        {"action": "navigate", "url": f"{lab_env}/inventory.html?user={user.split('_')[0]}"},
+        click("#add-to-cart-onesie"),
+        click("#cart_link"),
+        *cart_has(1, "Sauce Labs Onesie"),
+        click("#continue-shopping"),
+        click("#add-to-cart-jacket"),
+        click("#cart_link"),
+        *cart_has(2, "Sauce Labs Onesie", "Sauce Labs Fleece Jacket"),
+    ]
+    result = await runner.run(steps, name=f"lab-cart-{user}")
+    assert result["summary"]["failed"] == 0, [
+        (s["step"], s["actual"]) for s in result["steps"] if not s["passed"]]
+
+
 # ── what the tool DOES catch ─────────────────────────────────────
 async def test_problem_user_defects_are_caught(session, lab_env, monkeypatch):
     result = await _run("problem_user", monkeypatch)

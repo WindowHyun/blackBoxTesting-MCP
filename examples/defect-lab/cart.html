@@ -18,18 +18,19 @@
 
 <script src="lab.js"></script>
 <script>
-const count = Number(qs("items", 0));
+const ids = qs("items", "").split(",").filter(Boolean);
 const list = document.getElementById("cart_list");
 
-for (let i = 0; i < count; i++) {
-  const p = PRODUCTS[i % PRODUCTS.length];
+for (const id of ids) {
+  const p = PRODUCTS.find((item) => item.id === id);
+  if (!p) continue;
   const el = document.createElement("div");
   el.className = "cart_item";
   el.innerHTML = '<div class="inventory_item_name">' + p.name + "</div>" +
                  '<div class="inventory_item_price">' + money(p.price) + "</div>";
   list.appendChild(el);
 }
-if (!count) list.innerHTML = '<p class="empty">장바구니가 비어 있습니다.</p>';
+if (!list.children.length) list.innerHTML = '<p class="empty">장바구니가 비어 있습니다.</p>';
 
 document.getElementById("checkout").addEventListener("click", () => {
   location.href = carry("checkout.html", {});
